@@ -14,6 +14,12 @@ let BOT_ID = process.env.TELEGRAM_BOT_ID ? Number(process.env.TELEGRAM_BOT_ID) :
 const TELEGRAM_API_BASE = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, '');
 const GEMINI_BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+// Only these Telegram user ids may use the bot (the three Hermes people).
+// Overridable via ALLOWED_USERS (comma-separated ids).
+const ALLOWED_USERS = new Set(
+  (process.env.ALLOWED_USERS || '1055945969,8526474500,6991567015')
+    .split(',').map((s) => s.trim()).filter(Boolean).map(Number),
+);
 // Seconds each getUpdates call waits on Telegram's side (long polling).
 const POLL_TIMEOUT = Number(process.env.TELEGRAM_POLL_TIMEOUT || 30);
 
@@ -65,6 +71,7 @@ async function initIdentity() {
 
 // ---------------------------------------------------------------------------
 // Trigger rules: private chats AND groups (like the main Hermes).
+// Only the ALLOWED_USERS ids may trigger the bot — everyone else is ignored.
 // Private chat: respond to every text message — it is addressed to the bot.
 // Group/supergroup: respond ONLY when the message mentions the bot OR
 // replies to one of the bot's own messages. Everything else is ignored.
@@ -96,6 +103,7 @@ function shouldRespond(update) {
   const msg = update.message;
   if (!msg) return null;
   if (msg.from && msg.from.is_bot) return null; // never answer other bots
+  if (msg.from && !ALLOWED_USERS.has(msg.from.id)) return null; // allowlist only
   const text = extractText(msg);
   if (!text) return null;
   if (msg.chat && msg.chat.type === 'private') return { msg, text };

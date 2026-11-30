@@ -18,6 +18,9 @@ machine with outbound internet.
 - **Private chats and groups.** In a private chat every message is
   answered; in a group/supergroup only mentions and replies to the bot.
   Channels are ignored.
+- **Only the three Hermes people can use it.** Anyone else is ignored.
+  The list is `ALLOWED_USERS` (comma-separated Telegram user ids,
+  default `1055945969,8526474500,6991567015`).
 - It responds only when:
   1. the message **mentions the bot** (`@username` in the text or caption), or
   2. the message is a **reply to one of the bot's own messages**.
