@@ -1,0 +1,15 @@
+{
+  "name": "Mini Hermes",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  // The bot polls Telegram (outbound only), so no port needs forwarding.
+  // Start it detached: postStartCommand must return quickly, and the bot
+  // keeps running in the background until the codespace stops.
+  // Secrets (TELEGRAM_BOT_TOKEN, GEMINI_API_KEY, ...) come from the repo's
+  // Codespaces secrets and are already in the environment here.
+  "postStartCommand": "nohup node server.js > mini-hermes.log 2>&1 & echo mini-hermes started (log: mini-hermes.log)",
+  "customizations": {
+    "vscode": {
+      "extensions": []
+    }
+  }
+}
