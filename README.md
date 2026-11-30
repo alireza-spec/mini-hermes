@@ -1,11 +1,12 @@
 # Mini Hermes
 
-A minimal Telegram group bot — a light version of Hermes that lives in a
-group and answers there. Long polling (`getUpdates`), Node.js, **zero
+A minimal Telegram bot — a light version of Hermes that answers in
+private chats and in groups. Long polling (`getUpdates`), Node.js, **zero
 external dependencies** (pure global `fetch`).
 
-It does one job: when someone in a group mentions it or replies to it, it
-answers in short, human, colloquial Persian — with a light version of
+It does one job: in a private chat it answers every message; in a group it
+answers when someone mentions it or replies to it. It answers in short,
+human, colloquial Persian — with a light version of
 Silco's voice (low, slow, deliberate, dry wit, loyal). Nothing else.
 
 No inbound HTTP, no webhook, no public URL: the bot polls Telegram, so it
@@ -14,7 +15,9 @@ machine with outbound internet.
 
 ## Trigger rules
 
-- **Group and supergroup chats only.** Private chats and channels are ignored.
+- **Private chats and groups.** In a private chat every message is
+  answered; in a group/supergroup only mentions and replies to the bot.
+  Channels are ignored.
 - It responds only when:
   1. the message **mentions the bot** (`@username` in the text or caption), or
   2. the message is a **reply to one of the bot's own messages**.
@@ -46,7 +49,7 @@ stop it when you are done — the free quota only burns while it runs.
    - `GEMINI_API_KEY` — the Gemini key
    - `GEMINI_API_KEY_2` — optional second Gemini key (rotated to on
      401/402/403/429)
-4. Add the bot to the group.
+4. Add the bot to a group (optional — it also answers in private chats).
 
 ### 2. Start / stop
 

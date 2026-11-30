@@ -1,4 +1,4 @@
-// Mini Hermes — minimal Telegram group bot (long polling).
+// Mini Hermes — minimal Telegram bot (long polling).
 // Zero dependencies: pure Node.js (global fetch only).
 // No inbound HTTP at all: it polls Telegram with getUpdates, so it works
 // anywhere with outbound internet (e.g. a GitHub Codespace whose URL
@@ -64,9 +64,10 @@ async function initIdentity() {
 }
 
 // ---------------------------------------------------------------------------
-// Trigger rules: group/supergroup chats only.
-// Respond ONLY when the message mentions the bot OR replies to one of the
-// bot's own messages. Everything else is ignored.
+// Trigger rules: private chats AND groups (like the main Hermes).
+// Private chat: respond to every text message — it is addressed to the bot.
+// Group/supergroup: respond ONLY when the message mentions the bot OR
+// replies to one of the bot's own messages. Everything else is ignored.
 // ---------------------------------------------------------------------------
 
 function extractText(msg) {
@@ -93,10 +94,12 @@ function isReplyToBot(msg) {
 
 function shouldRespond(update) {
   const msg = update.message;
-  if (!msg || !isGroupChat(msg.chat)) return null;
+  if (!msg) return null;
   if (msg.from && msg.from.is_bot) return null; // never answer other bots
   const text = extractText(msg);
   if (!text) return null;
+  if (msg.chat && msg.chat.type === 'private') return { msg, text };
+  if (!isGroupChat(msg.chat)) return null;
   if (isMentioned(text)) return { msg, text };
   if (isReplyToBot(msg)) return { msg, text };
   return null;
