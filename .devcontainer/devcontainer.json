@@ -1,6 +1,7 @@
 {
   "name": "Mini Hermes",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  "postCreateCommand": "bash .devcontainer/setup-media-tools.sh",
   // The bot polls Telegram (outbound only), so no port needs forwarding.
   // Start it detached: postStartCommand must return quickly, and the bot
   // keeps running in the background until the codespace stops.
