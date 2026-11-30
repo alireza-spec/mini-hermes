@@ -6,7 +6,7 @@
 //   - group @mention -> placeholder send, then edits, final text = full answer
 //   - group reply-to-bot -> respond
 //   - plain group message -> ignored
-//   - private chat mention -> ignored
+//   - private chat message -> respond (no mention needed)
 //   - channel_post -> ignored
 //   - mention of another user -> ignored
 //   - duplicate update_id -> ignored
@@ -219,17 +219,18 @@ function groupMsg(updateId, text, extra = {}) {
     await sleep(800);
     check('plain group message -> ignored', counts() === before1);
 
-    // Private chat mention -> ignored
-    const before2 = counts();
+    // Private chat message -> respond (no mention needed)
+    const sendsBeforeDm = calls.sendMessage.length;
     enqueueUpdate({
       update_id: 5,
       message: {
         message_id: 15, chat: { id: 11, type: 'private' },
-        from: { id: 11, first_name: 'A' }, text: '@testbot سلام',
+        from: { id: 11, first_name: 'A' }, text: 'سلام',
       },
     });
-    await sleep(800);
-    check('private chat mention -> ignored', counts() === before2);
+    const gotDm = await waitFor(() => calls.sendMessage.length > sendsBeforeDm);
+    check('private chat message -> respond (no mention needed)', gotDm);
+    await waitForQuiet(); // let the DM case's edits finish before the ignore checks
 
     // channel_post -> ignored
     const before3 = counts();
