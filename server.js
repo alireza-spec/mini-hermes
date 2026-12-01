@@ -78,6 +78,10 @@ const dev = require('./dev'); // website + Telegram-bot scaffolding
 const media = require('./media'); // video/image tools (ffmpeg, yt-dlp, Pollinations)
 const schedule = require('./schedule'); // reminders / notes / page+price watchers
 const watchlistMod = require('./watchlist'); // per-user watchlist store
+const currency = require('./currency'); // v4: live FX for every currency
+const heal = require('./heal'); // v4: self-healing (retry, classify, repair)
+const skillsMod = require('./skills'); // v4: skill dispatcher (77 wired / 62 missing)
+const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
 const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
 
@@ -91,6 +95,9 @@ const GEMINI_BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelangu
 // v3 model: stronger flash by default, lite as the fallback lane.
 // Env-configurable; key rotation is kept (see geminiStreamBody).
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+// NOTE (v4): LLM.kiwi was probed 2026-12-01 and REJECTED as a chat lane
+// (key authenticates, but model "auto" answers Persian in nonsense
+// German/English — see MEMORY.md). Do NOT add it as a fallback lane.
 const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
 // Only these Telegram user ids may use the bot (the three Hermes people).
 // Overridable via ALLOWED_USERS (comma-separated ids).
@@ -227,6 +234,8 @@ const UI_TEXT = {
     speak: '♪ بخوان',
     apitap: '⌘ ApiTap',
     whois: '⌘ دامنه',
+    userbotLogin: '⚿ ورود از داخل چت',
+    installTools: '▣ نصب ابزارها',
   },
   // Xscape-style live status: one edited message, phases that grow as
   // the work advances ([+] finished, [>] current, spinner cycles).
@@ -250,6 +259,11 @@ const UI_TEXT = {
   // Immediate honest notice when a free lane is exhausted (Vega pattern):
   // name the problem AND the alternative, never a generic error.
   quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. جایگزین: کلید دوم را امتحان می‌کنم؛ اگر آن هم تمام شده، تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
+  // v4 — specific AI failure reasons (self-healing): the user always
+  // hears WHAT broke, never a bare generic error.
+  aiServerError: (detail) => `سرور هوش مصنوعی جواب نداد (${detail}). هر دو مسیر — مدل قوی و مدل جایگزین، با هر دو کلید — امتحان شد و نشد. یه دقیقه دیگه دوباره بگو؛ اگر باز هم نشد، مشکل از سمت سروره، نه از تو.`,
+  aiEmpty: 'هوش مصنوعی جواب خالی برگردوند — چیزی برای نشان دادن نیست. دوباره بگو.',
+  aiNetworkError: 'به سرور هوش مصنوعی وصل نشدم (ارتباط برقرار نشد). اینترنت کداسپیس یا خود سرویس مشکل دارد؛ یه دقیقه دیگه دوباره بگو.',
   // Model picker: the models the bot can actually use on this endpoint.
   // Default is the stronger flash (v3); lite is the fallback lane.
   models: [
@@ -307,6 +321,16 @@ const UI_TEXT = {
   submenuSystem: '▤ سیستم\nوضعیت واقعی ربات و کداسپیس:',
   submenuChat: '✦ چت و سوال\nهر سوالی بپرس؛ اگر جوابش به‌روز است یا نمی‌دانم، اول از ابزار زنده می‌گیرم و منبع و زمان را می‌گویم.',
   browserAskUrl: 'آدرس صفحه را بفرست؛ مثلاً «باز کن https://example.com».',
+  // v4 — buttons that ask first: weather asks the city, currency asks
+  // the currency. No fixed default is ever silently served.
+  weatherAskCity: 'اسم شهر رو بگو؛ مثلاً «کرج» یا «تهران». هر شهر یا روستای دنیا رو می‌فهمم.',
+  currencyAsk: 'کدوم ارز؟ کد ارز رو بگو (مثلاً USD یا EUR) یا اسمش رو به فارسی (مثلاً دلار، یورو، پوند).',
+  // v4 — in-chat userbot login prompts. The phone/code/password are
+  // never stored anywhere; they pass through RAM only.
+  userbotAskPhone: 'شماره موبایل حسابی که می‌خوای یوزربات باهاش وارد شه رو بفرست؛ مثلاً +989123456789. شماره فقط برای همین ورود استفاده می‌شه و هیچ‌جا ذخیره نمی‌شه.',
+  userbotAskCode: 'کد پیامکی تلگرام رو بفرست. کد فقط برای همین ورود استفاده می‌شه و بعد از استفاده پاک می‌شه.',
+  userbotAskPassword: 'این حساب تایید دومرحله‌ای داره؛ رمز دومرحله‌ای رو بفرست.',
+  userbotLoginDone: 'ورود یوزربات انجام شد — پخش گروهی فعال است.',
   loginAskUrl: 'آدرس صفحه‌ی ورود را بفرست؛ مثلاً «وارد شو https://example.com/login».',
   loginAskUser: 'نام کاربری (یا ایمیل) را بفرست.',
   loginAskPass: 'رمز را بفرست. (رمز ذخیره نمی‌شود و در چت برنمی‌گردد.)',
@@ -390,7 +414,7 @@ const SKILLS = loadSkillsIndex();
 // ---------------------------------------------------------------------------
 function checkTools() {
   const out = {};
-  for (const name of ['ffmpeg', 'ffprobe', 'mediainfo', 'pdftotext', 'convert', 'gifsicle', 'python3', 'sox', 'soffice', 'yt-dlp', 'espeak-ng', 'whois', 'node']) {
+  for (const name of ['ffmpeg', 'ffprobe', 'mediainfo', 'pdftotext', 'convert', 'gifsicle', 'python3', 'sox', 'soffice', 'yt-dlp', 'espeak-ng', 'whois', 'node', 'exiftool', 'jq']) {
     try {
       const r = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8', timeout: 3000 });
       out[name] = !!(r.stdout && r.stdout.trim());
@@ -398,8 +422,8 @@ function checkTools() {
       out[name] = false;
     }
   }
-  // Python doc libraries + Demucs (import checks, cheap).
-  for (const mod of ['docx', 'openpyxl', 'pptx', 'pypdf', 'demucs']) {
+  // Python doc libraries + Demucs + OpenCV (import checks, cheap).
+  for (const mod of ['docx', 'openpyxl', 'pptx', 'pypdf', 'demucs', 'cv2']) {
     try {
       const r = spawnSync('python3', ['-c', `import ${mod}`], { encoding: 'utf8', timeout: 10000 });
       out[`py:${mod}`] = r.status === 0;
@@ -410,6 +434,11 @@ function checkTools() {
   // Playwright (headless browser) — resolve the package, do not launch.
   out.playwright = !!browse.loadPlaywright();
   out.browserShell = browse.isBrowserAvailable().available;
+  // v4 (Altare parity): Pillow + Raqm shaping, needed for Persian PNGs.
+  try {
+    const r = spawnSync('python3', ['-c', 'from PIL import features; import sys; sys.exit(0 if features.check("raqm") else 1)'], { encoding: 'utf8', timeout: 10000 });
+    out['py:pillow-raqm'] = r.status === 0;
+  } catch { out['py:pillow-raqm'] = false; }
   return out;
 }
 const TOOLS = checkTools();
@@ -472,7 +501,7 @@ function liveFactsText() {
   return [
     'وضعیت زنده‌ی ربات (اعداد واقعی، همین لحظه):',
     `${diskLine}؛ رم آزاد: ${(os.freemem() / 1073741824).toFixed(1)} GB از ${(os.totalmem() / 1073741824).toFixed(1)} GB؛`,
-    `روشن از ${Math.floor(process.uptime() / 60)} دقیقه پیش؛ مهارت‌ها: ${SKILLS.count} فایل مرجع (فقط مرجع، اجرا نمی‌شوند — ابزارهای واقعی در بخش «ابزارها» هستند)؛`,
+    `روشن از ${Math.floor(process.uptime() / 60)} دقیقه پیش؛ مهارت‌ها: ${SKILLS.count} فایل (${skillsMod.listSkills().wired} تا وصل و قابل‌اجرا — /skills)؛`,
     `ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، قیمت دلار، مرورگر، سندها (ورد/اکسل/پاورپوینت/PDF)، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی؛`,
     `ابزارهای نصب‌شده: ${toolsLine || 'هیچ'}؛`,
     missingLine ? `ابزارهای نصب‌نشده: ${missingLine}؛` : '',
@@ -1031,7 +1060,7 @@ function backKeyboard() {
 function liveKeyboard() {
   const b = UI_TEXT.buttons;
   return { inline_keyboard: [
-    [btn(b.dollar, 'live:dollar'), btn(b.weather, 'live:weather:تهران')],
+    [btn(b.dollar, 'live:dollar'), btn(b.weather, 'live:weather')],
     [btn(b.news, 'live:news')],
     [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
   ] };
@@ -1569,7 +1598,7 @@ const COMMANDS = [
 function helpText() {
   const lines = ['<b>§ راهنما — دستورهای واقعی ربات:</b>'];
   for (const c of COMMANDS) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
-  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل مرجع (فقط مرجع، اجرا نمی‌شوند). ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، دلار، مرورگر، سندها، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی.`);
+  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل (${skillsMod.listSkills().wired} تا وصل و قابل‌اجرا — /skills). ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، دلار، مرورگر، سندها، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی.`);
   lines.push('ذخیره‌ی کلید: «ذخیره <code>نام</code>: <code>مقدار</code>» — فقط در چت خصوصی.');
   lines.push('فایل بفرست تا بخوانمش: عکس، ویس، ویدیو، سند — تا <code>۲۰ مگابایت</code>.');
   lines.push('در چت خصوصی هر پیامی جواب داده می‌شود؛ در گروه فقط با منشن، ریپلای یا صدا زدن نام من (هرمس / مینی هرمس / مینی)، و فقط برای مالک یا کسانی که مالک به آن‌ها دسترسی داده.');
@@ -2053,6 +2082,42 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
     case 'whois':
       await handleWhoisCommand(chatId, userId, args);
       return true;
+    case 'skills': {
+      // v4: honest coverage — wired skills run for real, the rest are
+      // named as missing instead of pretending to work.
+      const cov = skillsMod.listSkills();
+      const wired = cov.skills.filter((s) => s.status === 'wired');
+      const missing = cov.skills.filter((s) => s.status !== 'wired');
+      const lines = [`<b>◈ مهارت‌ها: ${wired.length} تا از ${cov.total} تا واقعاً وصل و قابل‌اجرا هستند.</b>`];
+      lines.push(`وصل‌شده‌ها: ${wired.slice(0, 20).map((s) => s.name).join('، ')}${wired.length > 20 ? ` و ${wired.length - 20} تای دیگر…` : ''}`);
+      if (missing.length) lines.push(`هنوز وصل نیستند (${missing.length}): ${missing.slice(0, 15).map((s) => s.name).join('، ')}${missing.length > 15 ? '…' : ''} — برای هر کدام «/skill نام‌مهارت» را بزن تا دلیلش را بگویم.`);
+      lines.push('اجرا: «/skill <نام‌مهارت> <متن>» — مثلاً «/skill weather تهران».');
+      await sendHtml(chatId, { text: lines.join('\n') });
+      return true;
+    }
+    case 'skill': {
+      // v4: run a wired skill for real; a missing one says so exactly.
+      const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) {
+        await sendHtml(chatId, { text: 'نام مهارت را بگو؛ مثلاً «/skill weather تهران». لیست کامل با /skills.' });
+        return true;
+      }
+      const name = parts[0];
+      const skillArgs = parts.slice(1).join(' ');
+      // runSkill reads named fields (query/text/...) — a bare string
+      // would fall back to defaults, so pass the text as both.
+      const r = await skillsMod.runSkill(name, skillArgs ? { query: skillArgs, text: skillArgs } : {}, { userId, chatId });
+      if (!r.ok) {
+        if (r.missing) {
+          await sendHtml(chatId, { text: `مهارت «${escapeHtml(name)}» هنوز وصل نیست: ${escapeHtml(r.error || '')}` });
+        } else {
+          await sendHtml(chatId, { text: `مهارت «${escapeHtml(name)}» خطا داد: ${escapeHtml(r.error || '')}` });
+        }
+        return true;
+      }
+      await sendHtml(chatId, { text: `${escapeHtml(name)}: ${escapeHtml(r.output || JSON.stringify(r))}` });
+      return true;
+    }
     default:
       return false; // unknown command: the caller answers deterministically, never the AI
   }
@@ -2091,8 +2156,48 @@ async function handleLiveSearch(chatId, userId, query, editMessageId) {
   await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
 }
 
+// v4 self-healing for live tools: one retry on any failure (the tools
+// are idempotent GETs), then the specific error — never a bare error.
+async function liveWithRetry(fn) {
+  const r = await heal.withRetry(async () => {
+    const v = await fn();
+    if (!v.ok) throw new Error(v.error || 'live failed');
+    return v;
+  }, { retries: 1, backoffMs: 800, retryOn: () => true });
+  return r.ok ? r.value : { ok: false, error: (r.error && r.error.message) || 'سرویس زنده جواب نداد.' };
+}
+
+// v4 — live price of ANY currency (button asks first, free text too).
+async function handleLiveCurrency(chatId, userId, query, editMessageId) {
+  // The query may be a full sentence ("قیمت یورو چنده؟") — extract the
+  // currency word/code first; resolveCurrency does not parse sentences.
+  const resolved = currency.resolveCurrency(query)
+    || String(query).split(/\s+/).map((w) => currency.resolveCurrency(w.replace(/[؟?.,!]+$/g, ''))).find(Boolean);
+  const q = resolved ? resolved.code : query;
+  const r = await liveWithRetry(() => currency.getCurrencyRate(q));
+  if (!r.ok) {
+    await answerWith(chatId, `قیمت ارز خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
+    return;
+  }
+  const fmt = (n) => Number(n).toLocaleString('en-US');
+  const lines = [`<b>◈ قیمت ${escapeHtml(r.nameFa || r.code)} (${escapeHtml(r.code)}):</b>`];
+  if (r.code === 'USD') {
+    lines.push(`قیمت: <code>${fmt(r.rateVsIRR / 10)} تومان</code> (<code>${fmt(r.rateVsIRR)} ریال</code>)`);
+    if (r.dateJalali) lines.push(`تاریخ: <code>${escapeHtml(r.dateJalali)}</code>`);
+  } else if (r.code === 'IRR') {
+    lines.push(`۱ دلار: <code>${fmt(r.usdToIrr / 10)} تومان</code> (<code>${fmt(r.usdToIrr)} ریال</code>)`);
+    lines.push(`۱ تومان: <code>۱۰ ریال</code>`);
+  } else {
+    lines.push(`۱ ${escapeHtml(r.code)} = <code>${fmt(Math.round(r.rateVsIRR / 10))} تومان</code> (<code>${fmt(Math.round(r.rateVsIRR))} ریال</code>)`);
+    lines.push(`۱ دلار = <code>${Number(r.rateVsUSD).toFixed(4)} ${escapeHtml(r.code)}</code>`);
+    if (r.computed) lines.push(`<i>نرخ ریالی محاسبه‌شده از قیمت دلار است، نه قیمت مستقیم بازار.</i>`);
+  }
+  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
 async function handleLiveWeather(chatId, userId, city, editMessageId) {
-  const r = await live.getWeather(city || 'تهران');
+  const r = await liveWithRetry(() => live.getWeather(city || 'تهران'));
   if (!r.ok) {
     await answerWith(chatId, `آب‌وهوا خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
     return;
@@ -2107,7 +2212,7 @@ async function handleLiveWeather(chatId, userId, city, editMessageId) {
 }
 
 async function handleLiveDollar(chatId, userId, editMessageId) {
-  const r = await live.getDollarPrice();
+  const r = await liveWithRetry(() => live.getDollarPrice());
   if (!r.ok) {
     await answerWith(chatId, `قیمت دلار خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
     return;
@@ -2274,6 +2379,8 @@ const scheduler = new schedule.Scheduler(async (ev) => {
 
 const browserSessions = new Map(); // userId -> { session, chatId, photoMessageId, url }
 const awaitingBrowserUrl = new Set(); // userIds waiting to send a URL
+const awaitingWeatherCity = new Set(); // v4: weather button asked for a city
+const awaitingCurrency = new Set(); // v4: currency button asked for a currency
 
 function browserStatusCaption(s) {
   return `▣ مرورگر — ${s.url || ''}\n${s.lastAction || ''}\n«ادامه بده» را بزن یا دستور بده (مثلاً «کلیک کن»، «پر کن»، «برو به ...»).`;
@@ -2383,6 +2490,7 @@ async function stopBrowserSession(chatId, userId) {
 // BEFORE any history/memory write, so credentials never enter context.
 
 const awaitingLogin = new Map(); // userId -> { step, url, username, session, chatId }
+const awaitingUserbotLogin = new Map(); // v4: userId -> { step, phone, hash, code } — RAM ONLY, never persisted, never logged
 
 async function startLoginFlow(chatId, userId, argText) {
   if (browse.isAbuseRequest(argText || '')) {
@@ -2513,9 +2621,12 @@ async function handleLoginStep(msg, cleanText) {
 const streamControllers = new Map(); // chatId -> StreamController
 
 function userbotLoggedIn() {
+  // v4: login.py writes userbot/<phone-digits>.session — ANY session
+  // file in userbot/ counts as logged in (one account at a time).
   try {
     if (process.env.USERBOT_SESSION) return true;
-    return fs.existsSync(path.join(__dirname, 'userbot', 'session.session'));
+    const dir = path.join(__dirname, 'userbot');
+    return fs.readdirSync(dir).some((f) => f.endsWith('.session'));
   } catch { return false; }
 }
 
@@ -2658,19 +2769,22 @@ async function handleBotCommand(chatId, userId, args) {
   try { fs.unlinkSync(outPath); } catch { /* ignore */ }
 }
 
-// Userbot status + onboarding. The bot cannot log in AS the user from
-// chat (that needs api_id/api_hash + a phone code the owner enters);
-// the owner creates the session in the codespace. This command reports
-// what is real: session file present or not, and what is installed.
-async function handleUserbotCommand(chatId, userId, args) {
-  const loggedIn = userbotLoggedIn();
-  let env = null;
+// v4 — shared userbot environment check (stream.py --check).
+async function userbotEnv() {
   try {
     const out = await new Promise((resolve) => {
       execFile('python3', [path.join(__dirname, 'userbot', 'stream.py'), '--check'], { timeout: 30000 }, (err, stdout) => resolve(err ? '' : stdout));
     });
-    env = out ? JSON.parse(out).env : null;
-  } catch { /* ignore — report without env */ }
+    return out ? JSON.parse(out).env : null;
+  } catch { return null; }
+}
+
+// Userbot status + onboarding. v4: login happens IN CHAT (phone ->
+// SMS code -> 2FA password) via userbot-login.js; the phone/code/
+// password pass through RAM only and are never stored or logged.
+async function handleUserbotCommand(chatId, userId, args) {
+  const loggedIn = userbotLoggedIn();
+  const env = await userbotEnv();
   const lines = ['<b>⚿ یوزربات:</b>'];
   lines.push(loggedIn ? 'وضعیت: وارد شده (فایل نشست هست).' : 'وضعیت: وارد نشده — پخش گروهی ممکن نیست.');
   if (env) {
@@ -2679,9 +2793,70 @@ async function handleUserbotCommand(chatId, userId, args) {
     lines.push('بررسی محیط انجام نشد (stream.py جواب نداد).');
   }
   if (!loggedIn) {
-    lines.push('برای ورود: در کداسپیس با Telethon وارد شو (USERBOT_API_ID و USERBOT_API_HASH و کد پیامکی) تا فایل userbot/session.session ساخته شود؛ بعد /stream کار می‌کند. ورود کامل از داخل چت هنوز ساخته نشده.');
+    lines.push('برای ورود، دکمه‌ی «ورود از داخل چت» را بزن و شماره موبایل را بفرست؛ بعد کد پیامکی و اگر لازم شد رمز دومرحله‌ای.');
+    await sendHtml(chatId, {
+      text: lines.join('\n'),
+      reply_markup: { inline_keyboard: [[btn(UI_TEXT.buttons.userbotLogin, 'userbot:login'), btn(UI_TEXT.buttons.installTools, 'userbot:install')]] },
+    });
+    return;
   }
   await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+// v4 — in-chat userbot login: phone -> SMS code -> 2FA password.
+// State lives in awaitingUserbotLogin (RAM only). The phone, code and
+// password NEVER reach the AI, the history, or the memory file.
+async function handleUserbotLoginStep(msg, cleanText) {
+  const chatId = msg.chat.id;
+  const userId = msg.from?.id || 0;
+  const st = awaitingUserbotLogin.get(userId);
+  if (!st) return;
+  if (st.step === 'phone') {
+    const phone = cleanText.replace(/[\s-]/g, '');
+    if (!/^\+?\d{10,15}$/.test(phone)) {
+      await sendHtml(chatId, { text: 'شماره درست نیست؛ با کد کشور بفرست؛ مثلاً +989123456789.' });
+      return;
+    }
+    const r = await userbotLogin.startLogin(phone);
+    if (!r.ok) {
+      awaitingUserbotLogin.delete(userId);
+      await sendHtml(chatId, { text: `ورود نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    awaitingUserbotLogin.set(userId, { step: 'code', phone, hash: r.hash });
+    await sendHtml(chatId, { text: UI_TEXT.userbotAskCode });
+    return;
+  }
+  if (st.step === 'code') {
+    const code = cleanText.replace(/\s/g, '');
+    if (!/^\d{4,8}$/.test(code)) {
+      await sendHtml(chatId, { text: 'کد پیامکی را فقط با عدد بفرست؛ مثلاً 12345.' });
+      return;
+    }
+    const r = await userbotLogin.submitCode(st.phone, st.hash, code);
+    if (r.ok) {
+      awaitingUserbotLogin.delete(userId);
+      await sendHtml(chatId, { text: `${UI_TEXT.userbotLoginDone}\nحساب: ${escapeHtml((r.user && (r.user.username || String(r.user.id))) || '')}` });
+      return;
+    }
+    if (/دومرحله‌ای/.test(r.error || '')) {
+      awaitingUserbotLogin.set(userId, { step: 'password', phone: st.phone, hash: st.hash, code });
+      await sendHtml(chatId, { text: UI_TEXT.userbotAskPassword });
+      return;
+    }
+    await sendHtml(chatId, { text: `کد قبول نشد: ${escapeHtml(r.error || '')}\nدوباره بفرست یا /cancel بزن.` });
+    return;
+  }
+  if (st.step === 'password') {
+    const r = await userbotLogin.submitCode(st.phone, st.hash, st.code, cleanText);
+    awaitingUserbotLogin.delete(userId);
+    if (!r.ok) {
+      await sendHtml(chatId, { text: `ورود نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    await sendHtml(chatId, { text: `${UI_TEXT.userbotLoginDone}\nحساب: ${escapeHtml((r.user && (r.user.username || String(r.user.id))) || '')}` });
+    return;
+  }
 }
 
 // Read a page's rendered text (one-shot, no session). The /browse
@@ -3124,8 +3299,25 @@ async function handleCallbackQuery(cb) {
   }
   // Live one-tap actions: dollar / weather / news — edit the panel.
   if (parts[0] === 'live') {
-    if (parts[1] === 'dollar') { await handleLiveDollar(chatId, userId, msg.message_id); return; }
-    if (parts[1] === 'weather') { await handleLiveWeather(chatId, userId, parts.slice(2).join(':') || 'تهران', msg.message_id); return; }
+    if (parts[1] === 'dollar') {
+      // v4: the currency button ASKS which currency instead of serving
+      // a fixed dollar price. The next message is the currency.
+      awaitingCurrency.add(userId);
+      await editHtml(chatId, msg.message_id, UI_TEXT.currencyAsk, backHomeKeyboard());
+      return;
+    }
+    if (parts[1] === 'weather') {
+      const city = parts.slice(2).join(':');
+      if (!city) {
+        // v4: the weather button ASKS for the city instead of serving
+        // a fixed default. The next message is the city name.
+        awaitingWeatherCity.add(userId);
+        await editHtml(chatId, msg.message_id, UI_TEXT.weatherAskCity, backHomeKeyboard());
+        return;
+      }
+      await handleLiveWeather(chatId, userId, city, msg.message_id);
+      return;
+    }
     if (parts[1] === 'news') { await handleLiveNews(chatId, userId, '', msg.message_id); return; }
     return;
   }
@@ -3157,6 +3349,30 @@ async function handleCallbackQuery(cb) {
       await editHtml(chatId, msg.message_id,
         list.length ? `نشست‌های ذخیره‌شده:\n${list.map((s) => `• ${escapeHtml(s.site)} — ${escapeHtml(s.savedAt || '')}`).join('\n')}` : 'نشست ذخیره‌شده‌ای نیست.',
         backHomeKeyboard());
+      return;
+    }
+    return;
+  }
+  // v4 — userbot: in-chat login + tool install (self-healing).
+  if (parts[0] === 'userbot') {
+    if (parts[1] === 'login') {
+      awaitingUserbotLogin.set(userId, { step: 'phone' });
+      await editHtml(chatId, msg.message_id, UI_TEXT.userbotAskPhone, backHomeKeyboard());
+      return;
+    }
+    if (parts[1] === 'install') {
+      await editHtml(chatId, msg.message_id, '▣ در حال نصب ابزارهای یوزربات…', backHomeKeyboard());
+      const healed = await heal.healTool('Telethon', async () => {
+        const env = await userbotEnv();
+        if (!env || !env.telethon) throw new Error('Telethon نصب نیست');
+        return { ok: true };
+      }, async () => {
+        await new Promise((resolve, reject) => {
+          execFile('bash', [path.join(__dirname, 'scripts', 'install-userbot.sh')], { timeout: 300000 }, (err) => (err ? reject(err) : resolve()));
+        });
+      });
+      const env2 = await userbotEnv();
+      await editHtml(chatId, msg.message_id, `${escapeHtml(healed.detail)}${env2 ? `\nTelethon: ${env2.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env2.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env2.ffmpeg ? 'هست' : 'نیست'}` : ''}`, backHomeKeyboard());
       return;
     }
     return;
@@ -3319,10 +3535,12 @@ async function geminiStreamBody(messages, signal, model) {
         return { stream: res.body, isJson };
       }
       lastErr = new Error(`Gemini HTTP ${res.status}`);
-      // Rotate to key 2 on auth/rate-limit errors; anything else fails fast.
-      if ([401, 402, 403, 429].includes(res.status) && i + 1 < keys.length) continue;
-      if ([401, 402, 403, 429].includes(res.status)) break; // try the next model lane
-      throw lastErr;
+      // v4 self-healing: ANY failure tries the next key, then the next
+      // model lane. Nothing fails fast — the throw happens only after
+      // every model x key lane is exhausted (end of this function).
+      // (v3 bug: HTTP 500 threw immediately, so the fallback lane and
+      // the second key were never tried — free-text chat died on it.)
+      continue;
     }
   }
   throw lastErr;
@@ -3793,7 +4011,7 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
       if (answer.trim()) await maybeEdit();
     }
     if (aiTask.cancelled) { await editPlain(UI_TEXT.cancelled); return ''; }
-    if (!answer.trim()) { await editPlain(ERROR_LINE); return ''; }
+    if (!answer.trim()) { await editPlain(UI_TEXT.aiEmpty); return ''; }
     // Final edit: full HTML formatting + quick-action buttons.
     const finalText = formatFinalAnswer(answer);
     const keyboard = opts.noQuickActions ? undefined : nextStepsKeyboard('chat');
@@ -3811,9 +4029,17 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     }
     console.log('[mini-hermes] AI failed:', err.message);
     const m = err.message || '';
-    const text = m.includes('429') ? UI_TEXT.quotaExhausted
-      : (m.includes('401') || m.includes('403')) ? UI_TEXT.keysInvalid
-      : m.includes('GEMINI_API_KEY is not set') ? UI_TEXT.keysMissing : ERROR_LINE;
+    // v4: every AI failure names its exact cause in plain Persian
+    // (heal.classifyError is the single source of truth for the kind).
+    // The bare generic ERROR_LINE is only a last resort, and even then
+    // it carries the underlying reason with it.
+    const kind = heal.classifyError(err).kind;
+    const text = m.includes('429') || kind === 'ai-429' ? UI_TEXT.quotaExhausted
+      : (m.includes('401') || m.includes('403')) || kind === 'ai-auth' ? UI_TEXT.keysInvalid
+      : m.includes('GEMINI_API_KEY is not set') ? UI_TEXT.keysMissing
+      : kind === 'ai-500' ? UI_TEXT.aiServerError(m.replace(/^(Gemini|Kiwi) HTTP /, 'HTTP '))
+      : kind === 'timeout' || kind === 'network' ? UI_TEXT.aiNetworkError
+      : `${ERROR_LINE}\nعلت: ${escapeHtml(m.slice(0, 200))}`;
     await editHtml(chatId, messageId, text, { inline_keyboard: [[btn(UI_TEXT.buttons.retry, 'retry:ai')], [btn(UI_TEXT.buttons.cancel, 'dismiss')]] });
     return '';
   } finally {
@@ -4348,6 +4574,77 @@ async function handleInlineQuery(q) {
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// v4 SMART MODE helpers -----------------------------------------------------
+// A bare city name ("کرج") is a weather question, not small talk.
+const BARE_CITY_STOPLIST = new Set(['چرا', 'چی', 'چیست', 'کی', 'کجا', 'چطور', 'چقدر', 'چه', 'که', 'این', 'آن', 'من', 'تو', 'او', 'ما', 'شما', 'خیلی', 'واقعا', 'واقعاً', 'آره', 'نه', 'باشه', 'سلام', 'ممنون', 'مرسی', 'چطوری', 'خوبی', 'خوب', 'بله', 'خیر', 'لطفا', 'لطفاً', 'بگو', 'ببین', 'حله', 'چشم', 'هی', 'هلو', 'درود', 'خداحافظ', 'تشکر', 'سهمیه', 'قیمت', 'دلار', 'هوا', 'آب', 'امروز', 'فردا', 'دیروز', 'چند', 'کدوم']);
+async function tryBareCityWeather(chatId, userId, cleanText) {
+  const t = cleanText.trim().replace(/[؟?!.]+$/, '');
+  if (!t || BARE_CITY_STOPLIST.has(t)) return false;
+  const words = t.split(/\s+/);
+  if (words.length > 3 || !/^[\u0600-\u06FF\u200C\s]+$/.test(t)) return false;
+  // Instant: Iranian city alias table (no network).
+  if (live.FA_CITY_ALIASES[live.normalizeFaName(t)] || live.FA_CITY_ALIASES[t]) {
+    await handleLiveWeather(chatId, userId, t);
+    return true;
+  }
+  // One network geocode attempt for a single plausible place name.
+  // A miss falls through to the AI — never an error by itself.
+  if (words.length === 1 && t.length >= 3) {
+    const g = await live.geocodePlace(t);
+    if (g.ok) {
+      await handleLiveWeather(chatId, userId, t);
+      return true;
+    }
+  }
+  return false;
+}
+
+// v4: a free-text stream request ("اینو استریم کن" + link) either starts
+// a real stream or says exactly what is missing — never a generic error.
+async function handleFreeTextStream(chatId, userId, sr, msg) {
+  const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
+  if (!isGroup) {
+    await sendHtml(chatId, { text: 'پخش گروهی فقط در گروه معنا دارد؛ در گروه لینک فایل را بفرست یا بنویس «پخش کن».' });
+    return;
+  }
+  const env = await userbotEnv();
+  const loggedIn = userbotLoggedIn();
+  if (!loggedIn || !env || !env.telethon) {
+    await sendHtml(chatId, { text: streamMod.streamRequestReply({ loggedIn, env: env || {}, url: sr.url, kind: sr.kind }) });
+    return;
+  }
+  if (!sr.url) {
+    await sendHtml(chatId, { text: UI_TEXT.streamAskFile });
+    return;
+  }
+  if (sr.kind === 'rtmp') {
+    // An rtmps:// ingest key alone carries no media: the file is what
+    // plays. RTMP-ingest streaming is not built yet (v5).
+    await sendHtml(chatId, { text: 'لینک rtmps به‌تنهایی فایل نیست — کلید پخش زنده‌ی تلگرام است و بدون فایل چیزی برای پخش نیست. لینک فایل (mkv/mp4) را هم بفرست تا همان را در تماس گروهی پخش کنم. (پخش مستقیم با کلید RTMP هنوز ساخته نشده و برای نسخه‌ی ۵ است.)' });
+    return;
+  }
+  // Ready: download the file for real, then start the controller.
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-hermes-stream-'));
+  const dl = await media.downloadMedia(sr.url, outDir, {});
+  if (!dl.ok || !dl.out || !fs.existsSync(dl.out)) {
+    await sendHtml(chatId, { text: `دانلود لینک نشد: ${escapeHtml((dl && dl.error) || 'فایل ساخته نشد')}` });
+    return;
+  }
+  const ctrl = streamControllerFor(chatId);
+  const r = await ctrl.start(chatId, dl.out, path.basename(dl.out));
+  if (!r.ok) {
+    if (r.fallback === 'file') {
+      await sendHtml(chatId, { text: UI_TEXT.streamFallbackFile });
+      await sendTelegramFile('sendVideo', chatId, dl.out, path.basename(dl.out));
+      return;
+    }
+    await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+}
+
 // Answer flow: local commands first, then placeholder reply -> stream ->
 // throttled edits -> final edit. On any error the placeholder is edited
 // to a short honest Persian line, so it is never left stuck.
@@ -4423,6 +4720,32 @@ async function handleTrigger(hit) {
       await handleLoginStep(msg, cleanText);
       return;
     }
+  }
+
+  // v4 — userbot login flow: the next message is a phone / SMS code /
+  // 2FA password — it must NEVER reach the AI, the history, or memory.
+  // A command (e.g. /cancel) cancels the flow instead.
+  if (awaitingUserbotLogin.has(userId)) {
+    if (cleanText.startsWith('/')) {
+      awaitingUserbotLogin.delete(userId);
+    } else {
+      await handleUserbotLoginStep(msg, cleanText);
+      return;
+    }
+  }
+
+  // v4 — weather button asked for a city: the next message IS the city.
+  if (awaitingWeatherCity.has(userId)) {
+    awaitingWeatherCity.delete(userId);
+    await handleLiveWeather(chatId, userId, cleanText);
+    return;
+  }
+
+  // v4 — currency button asked for a currency: the next message IS it.
+  if (awaitingCurrency.has(userId)) {
+    awaitingCurrency.delete(userId);
+    await handleLiveCurrency(chatId, userId, cleanText);
+    return;
   }
 
   // Browser URL waiting: the next message is the page address.
@@ -4628,6 +4951,25 @@ async function handleTrigger(hit) {
     return;
   }
 
+  // v4 SMART MODE: free text anywhere must be understood and acted on.
+  // These run BEFORE the AI fallback so a real tool answers, never a guess.
+  // Slash commands are NOT free text — they have their own handlers
+  // (handleLocalCommand below); intercepting one here would hijack it
+  // (proven: /stream was stolen by parseStreamRequest's /stream/ match).
+  if (!cleanText.startsWith('/')) {
+    // (a) Bare city name -> weather.
+    if (await tryBareCityWeather(chatId, userId, cleanText)) return;
+    // (b) Stream request (intent + optional link).
+    const streamReq = streamMod.parseStreamRequest(cleanText);
+    if (streamReq) { await handleFreeTextStream(chatId, userId, streamReq, msg); return; }
+    // (c) Price question about a non-dollar currency.
+    if (/قیمت|چنده|چقدره|نرخ/.test(cleanText)) {
+      const curWord = cleanText.split(/\s+/).map((w) => currency.resolveCurrency(w.replace(/[؟?.,!]+$/g, ''))).find(Boolean)
+        || currency.resolveCurrency(cleanText);
+      if (curWord) { await handleLiveCurrency(chatId, userId, cleanText); return; }
+    }
+  }
+
   // Secrets never reach the AI or the memory: stored / returned locally.
   const secretParsed = parseSecretMessage(cleanText);
   if (secretParsed) {
@@ -4745,11 +5087,14 @@ async function handleTrigger(hit) {
   // Chat: grounded in real capabilities + memory, structured, short.
   lastUserText.set(userId, cleanText);
   const history = historyFor(chatId, userId);
-  const matched = matchSkills(cleanText);
+  // v4: the AI is only told about skills that REALLY run (wired ones);
+  // a missing skill must never be offered as if it worked.
+  const wiredNames = new Set(skillsMod.listSkills().skills.filter((s) => s.status === 'wired').map((s) => s.name));
+  const matched = matchSkills(cleanText).filter((n) => wiredNames.has(n));
   const groupCtx = !isPrivate ? (groupContext.get(chatId) || []) : [];
   const replied = msg.reply_to_message && msg.reply_to_message.text ? msg.reply_to_message.text.slice(0, 500) : '';
   const system = SYSTEM_PROMPT + '\n' + liveFactsText()
-    + (matched.length ? `\nمهارت‌های مرتبط (فقط مرجع): ${matched.join('، ')}` : '')
+    + (matched.length ? `\nمهارت‌های مرتبط: ${matched.join('، ')}` : '')
     + (groupCtx.length ? `\nگفت‌وگوی گروه (آخرین پیام‌ها):\n${groupCtx.map((g) => `${g.user}: ${g.text}`).join('\n')}` : '')
     + (replied ? `\nپیام ریپلای‌شده: ${replied}` : '');
   const messages = [

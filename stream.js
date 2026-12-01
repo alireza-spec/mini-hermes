@@ -179,4 +179,74 @@ class StreamController {
   }
 }
 
-module.exports = { StreamController, sidecarAvailable, isMock };
+// --- Free-text stream requests (v4) --------------------------------------
+// A stream request must either start the stream or say plainly and
+// exactly what is missing — never the bare generic error. These two
+// helpers are the parsing + reply layer; the actual start still goes
+// through StreamController.start() (never faked).
+
+const STREAM_INTENT_RE = /(استریم|استریم کن|پخش (کن|کنید|بکن)|پخش گروهی|تو (یه |یک )?گروه|در گروه|گروهی|stream)/i;
+const URL_RE = /(https?:\/\/[^\s<>"'()]+|rtmps?:\/\/[^\s<>"'()]+)/gi;
+const MEDIA_EXT_RE = /\.(mkv|mp4|webm)(\?[^#\s]*)?(#\S*)?$/i;
+
+function cleanUrl(raw) {
+  // Strip trailing punctuation the chat attached to the link.
+  return String(raw || '').replace(/[.,;!?)\]}»]+$/, '');
+}
+
+function urlKind(url) {
+  if (/^rtmps?:\/\//i.test(url)) return 'rtmp';
+  const m = url.match(MEDIA_EXT_RE);
+  return m ? m[1].toLowerCase() : null;
+}
+
+// parseStreamRequest(text) -> { intent: true, url, kind } |
+//                             { intent: true, url: null } | null
+// url is the FIRST media URL: an http(s) link ending .mkv/.mp4/.webm,
+// or an rtmp(s):// URL (Telegram's own stream URL). Any other link is
+// not a stream source and is ignored. kind is 'mkv' | 'mp4' | 'webm' |
+// 'rtmp', or null when there is intent but no link.
+function parseStreamRequest(text) {
+  const t = String(text || '');
+  if (!STREAM_INTENT_RE.test(t)) return null;
+  const urls = (t.match(URL_RE) || []).map(cleanUrl);
+  for (const u of urls) {
+    const kind = urlKind(u);
+    if (kind) return { intent: true, url: u, kind };
+  }
+  return { intent: true, url: null, kind: null };
+}
+
+// streamRequestReply({ loggedIn, env, url, kind }) -> exact Persian text.
+// env is the stream.py --check env object { telethon, pytgcalls, ffmpeg }
+// (any of them may be undefined when the check did not run — unknown is
+// treated as "not proven present", never assumed present).
+// States, in order:
+//  1. not logged in  -> login needed + how (/userbot)
+//  2. telethon missing -> install needed + what to run
+//  3. ready -> confirming the start (no fake start: the caller still
+//     has to run StreamController.start(); if pytgcalls is missing the
+//     reply says video needs it and file delivery is the fallback)
+function streamRequestReply(opts = {}) {
+  const { loggedIn, env = {}, url, kind } = opts;
+  const what = url ? ` (${kind === 'rtmp' ? 'لینک استریم تلگرام' : `فایل ${kind}`})` : '';
+  if (!loggedIn) {
+    return 'یوزربات وارد نشده، پس پخش گروهی ممکن نیست.\n'
+      + 'اول با /userbot وارد شو: شماره تلفن حساب را می‌دهی، کد پیامکی را می‌دهی، اگر تایید دومرحله‌ای دارد پسوردش را می‌دهی — بعد لینک را دوباره بفرست تا پخش را شروع کنم.';
+  }
+  if (!env.telethon) {
+    return 'Telethon نصب نیست، پس یوزربات نمی‌تواند وارد تلگرام شود و پخش گروهی ممکن نیست.\n'
+      + 'تو کداسپیس اجراش کن: bash scripts/install-userbot.sh — بعد با /userbot وارد شو و لینک را دوباره بفرست.';
+  }
+  if (!url) {
+    return 'باشه، می‌خواهی تو گروه استریم کنی — ولی لینک فیلم را نفرستادی.\n'
+      + 'لینک مستقیم فایل (mkv یا mp4 یا webm) یا لینک استریم تلگرام (rtmps) را بفرست تا پخش را شروع کنم.';
+  }
+  let text = `باشه، دارم پخش${what} را تو گروه شروع می‌کنم.`;
+  if (!env.pytgcalls) {
+    text += '\nنکته: py-tgcalls نصب نیست، پس پخش ویدیو در تماس گروهی ممکن نیست — اگر شروع ویدیو نشد، به‌جاش فایل را تو گروه می‌فرستم.';
+  }
+  return text;
+}
+
+module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply };

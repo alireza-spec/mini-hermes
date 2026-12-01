@@ -1,4 +1,4 @@
-# Mini Hermes — v3
+# Mini Hermes — v4
 
 A minimal Telegram bot — a light version of Hermes that answers in
 private chats and in groups. Long polling (`getUpdates`), Node.js.
@@ -9,9 +9,70 @@ No inbound HTTP, no webhook, no public URL: the bot polls Telegram, so it
 works in a GitHub Codespace (whose URL changes on every start) and on any
 machine with outbound internet.
 
-**v3 status:** built 2026-12-01, local tests **188/188 pass**
-(`node test/local-test.js`). Pushed to `alireza-spec/mini-hermes`
-(main) — code ready, bot NOT started (the user starts it himself).
+**v4 status:** built 2026-12-01, local tests **211/211 pass**
+(`node test/local-test.js`) + v4 suites: heal 20/20, live 19/19,
+userbot 29/29, quota 35/35, skills 32/32. Pushed to
+`alireza-spec/mini-hermes` (main) — code ready, bot NOT started (the
+user starts it himself).
+
+## v4 — what changed (and why)
+
+v3 went live 2026-12-01 ~15:22 and the user tested it on his phone.
+It worked through buttons, but free text did NOTHING — «کرج»,
+«آب و هوای کرج», «می‌خوام یه فیلم تو یه گروه استریم کنی» and a
+stream request with a real mkv link all died with the same bare
+«یه مشکلی پیش اومد». v4 is the smart-mode release: anything typed
+anywhere is understood and acted on, and every failure names its
+exact cause.
+
+1. **SMART MODE.** Free text routes to real tools BEFORE the AI:
+   a bare city name answers weather; a stream intent (+ optional
+   link) starts a real group stream or says exactly what is missing
+   (userbot not logged in, Telethon missing…); a price question
+   about a currency answers its live rate. Slash commands are never
+   intercepted by the smart router.
+2. **AI fallback hardened.** The old code threw on the first HTTP 500
+   without trying the next key/model. Now every Flash/Lite × key lane
+   is tried on ANY failure; only after all lanes are exhausted does
+   the bot answer — with the specific cause in plain Persian
+   (server 500, quota 429, bad key, network), never a bare error.
+3. **Geocoding fixed (Karaj).** 5-step chain: Open-Meteo fa/en →
+   83-city Persian→Latin alias table (کرج→Karaj) → Nominatim fa/en
+   → Open-Meteo with the Latin name → Nominatim coordinates.
+   Worldwide coverage: any city or village that a world geocoder
+   knows resolves; a place that genuinely cannot be found says
+   exactly that.
+4. **Weather + currency buttons ASK.** Tapping weather asks «اسم شهر
+   رو بگو»; tapping currency asks «کدوم ارز؟». Currency covers every
+   currency in the world (160+ via open.er-api.com + TGJU dollar
+   close; non-USD IRR prices are labelled computed cross-rates).
+5. **Userbot in-chat login + tool install.** /userbot now offers
+   «ورود از داخل چت» (phone → SMS code → 2FA password; credentials
+   pass through RAM only, never stored/logged) and «نصب ابزارها»
+   (self-healing install of Telethon/py-tgcalls via
+   `scripts/install-userbot.sh`, then a fresh honest env report).
+6. **Skills really run.** 84 of 139 skill files are wired through
+   `skills.js` (`/skills` shows honest coverage, `/skill <نام>
+   <متن>` runs one); the AI prompt only lists wired skills.
+   The other 55 honestly report as missing — see SKILLS_COVERAGE.md.
+7. **Self-healing.** `heal.js`: error classification (ai-500,
+   ai-429, ai-auth, timeout, network, tool-missing, service-down),
+   retry-with-fallback, tool repair, service failover, watchdog,
+   and `diagnoseAndReport` (what broke / what was tried / what is
+   needed). Live tools retry once; the install button repairs.
+8. **Quota tracker verified** (incl. a NaN-poisoning bug fix in
+   `quota.js` `load()`); **pptx fixed** — `python-pptx` is in the
+   codespace setup script (`.devcontainer/setup-media-tools.sh`)
+   and the `docs.createDoc pptx -> real file` check passes.
+9. **NOT wired on purpose:** LLM.kiwi was probed 2026-12-01 and
+   REJECTED as a chat/translation lane (key works, but the model
+   answers Persian questions in nonsense German/English). CosmoX
+   live probe is still BLOCKED — no keys in the environment (see
+   COSMOX_PROBE.md); direct Gemini stays primary.
+
+Still open for v5: CosmoX live probe; full 130-skill parity (62
+missing need real modules); RTMP-ingest streaming; live userbot
+login/stream smoke test with a real account; telegram-mcp sidecar.
 
 ## v3 — what changed (and why)
 
@@ -474,6 +535,14 @@ style for its action type.
   console) are not produced — web games/sites only.
 
 ## Parity with Altare Hermes (audit 2026-12-01 + audit-fix pass)
+
+> v4 note (2026-12-01): this section is the v3 reachability audit
+> (WIRED = reachable from `server.js`). The v4 dispatcher frame is
+> different and newer: `skills.js` counts WIRED only if `runSkill()`
+> calls a real implementation — **84 wired / 55 missing of 139**
+> (see `SKILLS_COVERAGE.md`; `/skills` in the bot). The row table
+> below predates the dispatcher; use it for row-level detail, not
+> for the totals.
 
 Three read-only audits by independent subagents (2026-12-01 01:50,
 02:46 and 02:53 UTC) against the v3 code, plus the audit-fix pass the

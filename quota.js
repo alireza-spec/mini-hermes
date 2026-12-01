@@ -114,7 +114,17 @@ function createTracker({ file = USAGE_FILE, monthlyBudgetMin = MONTHLY_BUDGET_MI
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (j && typeof j === 'object' && j.days && typeof j.days === 'object') {
-        data = { version: 1, days: j.days };
+        // Hardening (v4): a corrupt or hand-edited usage.json (bad key
+        // or non-numeric value) used to poison every snapshot with NaN,
+        // so /limits showed NaN. Keep only well-formed day buckets;
+        // drop the rest instead of trusting the file.
+        const clean = {};
+        for (const [k, v] of Object.entries(j.days)) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+            clean[k] = v;
+          }
+        }
+        data = { version: 1, days: clean };
       }
     } catch { /* missing or corrupt: start from zero, never crash the bot */ }
   }

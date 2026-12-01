@@ -277,8 +277,13 @@ const stub = http.createServer(async (req, res) => {
     return;
   }
   if (req.url.startsWith('/live/geo/v1/search') && req.method === 'GET') {
+    // Realistic stub: a geocoder only resolves real place names.
+    // (The old stub returned Tehran for ANY word, so «سهمیه» got a
+    // weather answer and the Gemini-429 test never reached the AI.)
+    const q = decodeURIComponent(new URL(req.url, 'http://x').searchParams.get('name') || '').toLowerCase();
+    const known = /تهران|tehran|کرج|karaj/.test(q);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ results: [{ latitude: 35.69439, longitude: 51.42151, name: 'Tehran', country: 'Iran' }] }));
+    res.end(JSON.stringify({ results: known ? [{ latitude: 35.69439, longitude: 51.42151, name: 'Tehran', country: 'Iran' }] : [] }));
     return;
   }
   if (req.url.startsWith('/live/meteo/v1/forecast') && req.method === 'GET') {
@@ -694,7 +699,7 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     const sendsBeforeErr = calls.sendMessage.length;
     enqueueUpdate(groupMsg(9, '@testbot خراب شو'));
     const gotError = await waitFor(() =>
-      calls.editMessageText.some((c) => c.text.includes('مشکلی')),
+      calls.editMessageText.some((c) => c.text.includes('مشکلی') || c.text.includes('سرور هوش مصنوعی')),
     );
     check('Gemini 500 -> placeholder edited to error line (never stuck)',
       calls.sendMessage.length > sendsBeforeErr && gotError,

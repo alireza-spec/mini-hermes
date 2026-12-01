@@ -1,7 +1,14 @@
 # Mini-Hermes userbot — DESIGN
 
-Status: **design only, not built, not logged in.** No session exists, no
-login has been attempted, no credential is stored anywhere in this repo.
+Status: **design + v4 login/stream-request layer built, not logged in.**
+`userbot/login.py` (Telethon login CLI) + `userbot-login.js` (Node
+wrapper) + `scripts/install-userbot.sh` exist and are covered by
+`test/v4-userbot.js` (offline). No session exists, no login has been
+attempted, no credential is stored anywhere in this repo. The
+telegram-mcp sidecar on 127.0.0.1:8765 and the `server.js` bridge are
+still NOT built — the /userbot command in server.js still reports the
+old "ورود کامل از داخل چت هنوز ساخته نشده" line and must be rewired
+to this layer (see "What is still needed" below).
 
 ## Account decision (user, 2026-12-01 02:01, corrected 02:04)
 
@@ -187,15 +194,71 @@ still-queued decision), no film files.
 
 ## What is still needed before it can run
 
-1. **The build step itself** (login, sidecar wiring, bridge in
-   `server.js`) — designed here, not built. The bridge that lets the
-   Node bot call the MCP sidecar is the next build job after this
-   design is approved.
-2. **The chosen account's username** for the expected-account check
+1. **The bridge in `server.js`** — the /userbot command must be
+   rewired to `userbot-login.js` (startLogin / submitCode / status)
+   and the free-text stream path to `stream.js`'s
+   `parseStreamRequest` / `streamRequestReply`, so a stream request
+   either starts or says exactly what is missing instead of the bare
+   generic error. server.js was NOT touched by the v4 login build;
+   this wiring is the next job. Note: `userbotLoggedIn()` in
+   server.js currently checks only `userbot/session.session`, while
+   login.py writes `userbot/<phone-digits>.session` per the account
+   rule above — the check must accept any `userbot/*.session` file
+   when the bridge is wired.
+2. **The telegram-mcp sidecar** on 127.0.0.1:8765 (login, sidecar
+   wiring, bridge in `server.js`) — designed here, not built. The
+   bridge that lets the Node bot call the MCP sidecar is the next
+   build job after this design is approved.
+3. **The chosen account's username** for the expected-account check
    (the value itself goes into a Codespaces secret at login time,
    never in a file).
-3. **The chat allowlist** — which chats the userbot may touch.
-4. **The phone number from Alireza** at login time, then the login
+4. **The chat allowlist** — which chats the userbot may touch.
+5. **The phone number from Alireza** at login time, then the login
    code, then the 2FA password if that account has it.
 
 Nothing in this design requires anything from Alireza today.
+
+## v4 built layer (2026-12-01) — what exists now
+
+- **`userbot/login.py`** — Telethon login CLI, stdlib + Telethon
+  only. One JSON line on stdout per invocation:
+  `start --phone +98...` sends the code and prints
+  `{"ok":true,"phone_code_hash":"..."}`; `complete --phone ... --hash
+  ... --code 12345 [--password ...]` signs in and writes
+  `userbot/<phone-digits>.session` (mode 0600); `--status` reports
+  `{"logged_in":bool,"account":...}` from session files only — it
+  never imports Telethon and never touches the network, so it works
+  even before anything is installed. Telethon errors map to specific
+  codes: `flood_wait` (with seconds), `password_needed`,
+  `code_invalid`, `code_expired`, `phone_invalid`,
+  `telethon_missing`, `missing_api_credentials`, `bad_args`.
+  Phone code, password, api_id and api_hash are never printed and
+  never written to any file. api_id/api_hash come only from
+  `USERBOT_API_ID` / `USERBOT_API_HASH`.
+- **`userbot-login.js`** — Node wrapper (execFile, no shell, timeout
+  on every spawn): `startLogin(phone)`, `submitCode(phone, hash,
+  code, password?)`, `status()`. Error codes map to specific Persian
+  reasons; phone/code/password are never logged.
+- **`scripts/install-userbot.sh`** — idempotent installer for a
+  live box (the v3 install script only ran at container creation,
+  which is why the running box never got Telethon/py-tgcalls).
+  Installs Telethon (required) + py-tgcalls (best-effort), verifies
+  imports, prints per-tool status lines
+  (telethon / pytgcalls / ffmpeg). Tolerates any single step failing
+  and reports it plainly; exits 1 only if Telethon is still missing.
+- **`stream.js` — `parseStreamRequest(text)` / `streamRequestReply()`**
+  (added, file not rewritten). parseStreamRequest detects stream
+  intent and extracts the first media URL (http(s) .mkv/.mp4/.webm,
+  rtmp(s)://) as `{intent:true, url, kind}`, `{intent:true,
+  url:null}` for intent without a link, or `null` for no intent.
+  streamRequestReply returns the exact Persian text per state: not
+  logged in (login needed + how: /userbot), Telethon missing
+  (install needed + what to run), ready (confirming start; if
+  py-tgcalls is missing it says video needs it and file delivery is
+  the fallback). No fake starts.
+- **`test/v4-userbot.js`** — standalone, `node test/v4-userbot.js`,
+  offline only (no real Telegram calls): parseStreamRequest cases
+  (mkv link + rtmps URL, Persian intent without a link, unrelated
+  text), streamRequestReply states, login.py --status with no
+  session, login.py bad args, start error mapping, userbot-login.js
+  status(), install script exists + executable.

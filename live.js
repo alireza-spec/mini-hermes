@@ -10,7 +10,17 @@
 // - Web search: DuckDuckGo HTML (primary) + Lite (fallback). Both
 //   answer without a key. The html endpoint sometimes returns a bare
 //   page, so an empty parse falls through to Lite automatically.
-// - Weather: Open-Meteo geocoding + forecast (free, no key).
+// - Weather: Open-Meteo geocoding + forecast (free, no key). Geocoding
+//   goes through geocodePlace(): Open-Meteo (fa, then en) -> a
+//   Persian->Latin alias table for Iranian cities -> Nominatim (fa,
+//   then en) -> Open-Meteo with the Latin name Nominatim returned ->
+//   Nominatim's own coordinates as a last resort. The v3 defect was
+//   that Open-Meteo with language=fa returns nothing for «کرج» while
+//   Tehran worked; the chain exists so no inhabited place fails on a
+//   name the geocoders do know. HONEST LIMIT: a place no geocoder
+//   knows (a typo, a made-up name) still fails — correctly — with a
+//   specific error naming everything that was tried, never a bare
+//   generic error and never an invented location.
 // - Dollar price (USD/IRR, Tehran market): TGJU public summary API
 //   https://api.tgju.org/v1/market/indicator/summary-table-data/price_dollar_rl
 //   — returns the daily history table; the first row is the latest day.
@@ -177,33 +187,172 @@ async function fetchJson(url, fetchImpl, timeoutMs = DEFAULT_TIMEOUT_MS) {
   }
 }
 
-// Weather for a city name (Persian or English). Geocoding first, then
-// the current-conditions call. Returns real measured values only.
+// --- Geocoding chain (v4) -------------------------------------------------
+// Normalise a Persian place name for alias lookup: drop ZWNJ/ZWJ and
+// spaces, unify Arabic ي/ك with Persian ی/ک. So «خرم‌آباد»، «خرم آباد»
+// and «خرماباد» all hit the same key.
+function normalizeFaName(s) {
+  return String(s || '').trim()
+    .replace(/[\u200C\u200D]/g, '')
+    .replace(/ي/g, 'ی').replace(/ك/g, 'ک')
+    .replace(/\s+/g, '');
+}
+
+// Persian -> Latin alias table for Iranian cities. Open-Meteo's
+// geocoder with language=fa misses common Persian names (کرج was the
+// reported failure), so these Latin names are tried against Open-Meteo
+// directly before falling back to Nominatim.
+const FA_CITY_ALIASES_RAW = [
+  ['تهران', 'Tehran'], ['کرج', 'Karaj'], ['مشهد', 'Mashhad'],
+  ['اصفهان', 'Isfahan'], ['شیراز', 'Shiraz'], ['تبریز', 'Tabriz'],
+  ['قم', 'Qom'], ['اهواز', 'Ahvaz'], ['کرمانشاه', 'Kermanshah'],
+  ['ارومیه', 'Urmia'], ['رشت', 'Rasht'], ['زاهدان', 'Zahedan'],
+  ['همدان', 'Hamadan'], ['یزد', 'Yazd'], ['اردبیل', 'Ardabil'],
+  ['بندرعباس', 'Bandar Abbas'], ['زنجان', 'Zanjan'], ['قزوین', 'Qazvin'],
+  ['ساری', 'Sari'], ['بابل', 'Babol'], ['آمل', 'Amol'],
+  ['خرم‌آباد', 'Khorramabad'], ['سنندج', 'Sanandaj'], ['ایلام', 'Ilam'],
+  ['بوشهر', 'Bushehr'], ['کیش', 'Kish'], ['کرمان', 'Kerman'],
+  ['سمنان', 'Semnan'], ['بیرجند', 'Birjand'], ['شهرکرد', 'Shahrekord'],
+  ['یاسوج', 'Yasuj'], ['خرمشهر', 'Khorramshahr'], ['آبادان', 'Abadan'],
+  ['دزفول', 'Dezful'], ['نیشابور', 'Neyshabur'], ['سبزوار', 'Sabzevar'],
+  ['مراغه', 'Maragheh'], ['میانه', 'Miyaneh'], ['گرگان', 'Gorgan'],
+  ['کاشان', 'Kashan'], ['اراک', 'Arak'], ['خوی', 'Khoy'],
+  ['مهاباد', 'Mahabad'], ['سقز', 'Saqqez'], ['بروجرد', 'Borujerd'],
+  ['ملایر', 'Malayer'], ['نهاوند', 'Nahavand'],
+  ['تربت حیدریه', 'Torbat-e Heydarieh'], ['بجنورد', 'Bojnord'],
+  ['گنبد کاووس', 'Gonbad-e Kavus'], ['شاهرود', 'Shahroud'],
+  ['دامغان', 'Damghan'], ['مرند', 'Marand'], ['جلفا', 'Jolfa'],
+  ['ماکو', 'Maku'], ['سلماس', 'Salmas'], ['نقده', 'Naqadeh'],
+  ['پیرانشهر', 'Piranshahr'], ['سردشت', 'Sardasht'], ['بانه', 'Baneh'],
+  ['مریوان', 'Marivan'], ['قروه', 'Qorveh'], ['بیجار', 'Bijar'],
+  ['دهگلان', 'Dehgolan'], ['کامیاران', 'Kamyaran'],
+  ['اسلام‌آباد غرب', 'Islamabad-e Gharb'],
+  ['بندر انزلی', 'Bandar-e Anzali'], ['لاهیجان', 'Lahijan'],
+  ['تنکابن', 'Tonekabon'], ['چالوس', 'Chalus'], ['نوشهر', 'Nowshahr'],
+  ['قائم‌شهر', 'Qaem Shahr'], ['بهشهر', 'Behshahr'], ['نکا', 'Neka'],
+  ['گنبد', 'Gonbad-e Kavus'], ['علی‌آباد کتول', 'Aliabad-e Katul'],
+  ['بندر ترکمن', 'Bandar Torkaman'], ['کردکوی', 'Kordkuy'],
+  ['آق‌قلا', 'Aqqala'], ['مینودشت', 'Minudasht'], ['کلاله', 'Kalaleh'],
+  ['رامیان', 'Ramian'], ['آزادشهر', 'Azadshahr'],
+];
+const FA_CITY_ALIASES = {};
+for (const [fa, en] of FA_CITY_ALIASES_RAW) {
+  const key = normalizeFaName(fa);
+  if (key && !FA_CITY_ALIASES[key]) FA_CITY_ALIASES[key] = en;
+}
+
+// Resolve a place name to coordinates through the chain:
+// (a) Open-Meteo as-is (language=fa, then en);
+// (b) the Persian->Latin alias table, then Open-Meteo with the Latin name;
+// (c) Nominatim (accept-language fa, then en);
+// (d) Open-Meteo with the Latin name Nominatim returned;
+// (e) Nominatim's own coordinates, if Open-Meteo does not know the name.
+// Returns { ok:true, lat, lon, name, country, source } or
+// { ok:false, error } where error names everything that was tried.
+async function geocodePlace(name, fetchImpl = fetch, opts = {}) {
+  const raw = String(name || '').trim();
+  if (!raw) return { ok: false, error: 'نام مکان را بگو.', source: 'Open-Meteo' };
+  const tried = [];
+  let netFail = 0;
+  let emptyResult = 0;
+
+  async function omSearch(q, language) {
+    const r = await fetchJson(
+      `${GEO_BASE}/v1/search?name=${encodeURIComponent(q)}&count=1&language=${language}&format=json`,
+      fetchImpl, opts.timeoutMs,
+    );
+    if (r.ok && r.json && r.json.results && r.json.results.length) {
+      const p = r.json.results[0];
+      const lat = Number(p.latitude);
+      const lon = Number(p.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        return { ok: true, lat, lon, name: p.name, country: p.country || '', source: 'Open-Meteo' };
+      }
+    }
+    if (!r.ok) netFail += 1;
+    else emptyResult += 1;
+    return null;
+  }
+
+  // (a) Open-Meteo as-is.
+  tried.push('Open-Meteo با نام فارسی');
+  let hit = await omSearch(raw, 'fa');
+  if (hit) return hit;
+  tried.push('Open-Meteo با نام لاتین');
+  hit = await omSearch(raw, 'en');
+  if (hit) return hit;
+
+  // (b) Persian -> Latin alias table, then Open-Meteo with the Latin name.
+  const alias = FA_CITY_ALIASES[normalizeFaName(raw)];
+  if (alias) {
+    tried.push(`جدول نام‌های ایرانی («${raw}» → ${alias})`);
+    hit = await omSearch(alias, 'en');
+    if (hit) return hit;
+  }
+
+  // (c) Nominatim, fa then en.
+  tried.push('Nominatim با نام فارسی');
+  let nom = await searchPlaces(raw, fetchImpl, { ...opts, lang: 'fa' });
+  let place = nom.ok && nom.places.length ? nom.places[0] : null;
+  if (!place) {
+    tried.push('Nominatim با نام انگلیسی');
+    nom = await searchPlaces(raw, fetchImpl, { ...opts, lang: 'en' });
+    place = nom.ok && nom.places.length ? nom.places[0] : null;
+  }
+  if (place) {
+    const latin = (place.shortName || '').trim()
+      || String(place.name || '').split(',')[0].trim();
+    // (d) Open-Meteo with the Latin name Nominatim returned.
+    if (latin) {
+      tried.push(`Open-Meteo با نام لاتین Nominatim («${latin}»)`);
+      hit = await omSearch(latin, 'en');
+      if (hit) return hit;
+    }
+    // (e) Nominatim's own coordinates — real, just not in Open-Meteo.
+    const lat = Number(place.lat);
+    const lon = Number(place.lon);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      return { ok: true, lat, lon, name: latin || raw, country: '', source: 'Nominatim' };
+    }
+  }
+
+  if (netFail > 0 && emptyResult === 0) {
+    return {
+      ok: false,
+      error: `سرویس‌های مکان‌یابی جواب ندادند (ارتباط با Open-Meteo و Nominatim برقرار نشد)؛ «${raw}» بررسی نشد. کمی بعد دوباره بگو.`,
+      source: 'Open-Meteo',
+    };
+  }
+  return {
+    ok: false,
+    error: `«${raw}» پیدا نشد. جست‌وجو در ${tried.join('، ')} نتیجه‌ای نداد؛ اگر نام را اشتباه تایپ کرده‌ای، نام کامل و دقیق مکان را بگو.`,
+    source: 'Open-Meteo',
+  };
+}
+
+// Weather for a city name (Persian or English). Geocoding first (the
+// v4 chain), then the current-conditions call. Returns real measured
+// values only.
 async function getWeather(city, fetchImpl = fetch, opts = {}) {
   const name = String(city || '').trim();
   if (!name) return { ok: false, error: 'نام شهر را بگو.', source: 'Open-Meteo' };
-  const geo = await fetchJson(
-    `${GEO_BASE}/v1/search?name=${encodeURIComponent(name)}&count=1&language=fa&format=json`,
-    fetchImpl, opts.timeoutMs,
-  );
-  if (!geo.ok || !geo.json.results || !geo.json.results.length) {
-    return { ok: false, error: `شهر «${name}» پیدا نشد یا سرویس آب‌وهوا جواب نداد.`, source: 'Open-Meteo' };
-  }
-  const place = geo.json.results[0];
+  const geo = await geocodePlace(name, fetchImpl, opts);
+  if (!geo.ok) return { ok: false, error: geo.error, source: 'Open-Meteo' };
   const fc = await fetchJson(
-    `${METEO_BASE}/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}`
+    `${METEO_BASE}/v1/forecast?latitude=${geo.lat}&longitude=${geo.lon}`
     + '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=Asia%2FTehran',
     fetchImpl, opts.timeoutMs,
   );
   if (!fc.ok || !fc.json.current) {
-    return { ok: false, error: 'سرویس آب‌وهوا جواب نداد.', source: 'Open-Meteo' };
+    return { ok: false, error: `مکان «${geo.name}» پیدا شد ولی سرویس آب‌وهوا جواب نداد.`, source: 'Open-Meteo' };
   }
   const c = fc.json.current;
   return {
     ok: true,
     source: 'Open-Meteo',
-    city: place.name,
-    country: place.country || '',
+    geoSource: geo.source,
+    city: geo.name,
+    country: geo.country || '',
     temperature: c.temperature_2m,
     humidity: c.relative_humidity_2m,
     windKmh: c.wind_speed_10m,
@@ -296,7 +445,7 @@ async function searchPlaces(query, fetchImpl = fetch, opts = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, error: 'نام مکان را بگو.', source: 'Nominatim' };
   const base = (opts.base || process.env.LIVE_NOMINATIM_BASE || 'https://nominatim.openstreetmap.org').replace(/\/$/, '');
-  const params = new URLSearchParams({ q, format: 'jsonv2', limit: String(opts.limit || 5), 'accept-language': 'fa' });
+  const params = new URLSearchParams({ q, format: 'jsonv2', limit: String(opts.limit || 5), 'accept-language': opts.lang || 'fa' });
   const r = await fetchJson(`${base}/search?${params.toString()}`, fetchImpl, opts.timeoutMs);
   if (!r.ok || !Array.isArray(r.json) || !r.json.length) {
     return { ok: false, error: `«${q}» پیدا نشد.`, source: 'Nominatim' };
@@ -305,7 +454,7 @@ async function searchPlaces(query, fetchImpl = fetch, opts = {}) {
     ok: true,
     source: 'Nominatim',
     places: r.json.map((p) => ({
-      name: p.display_name, lat: p.lat, lon: p.lon,
+      name: p.display_name, shortName: p.name || '', lat: p.lat, lon: p.lon,
       type: p.type || '', category: p.category || '',
     })),
   };
@@ -321,6 +470,10 @@ module.exports = {
   parseDdgHtml,
   unwrapDdgLink,
   getWeather,
+  geocodePlace,
+  normalizeFaName,
+  FA_CITY_ALIASES,
+  fetchJson,
   wmoFa,
   getDollarPrice,
   classifyLiveIntent,

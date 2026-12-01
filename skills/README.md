@@ -26,7 +26,10 @@ Rebuilt from the Hermes (Altare box) skill set. **Read the provenance line in ea
 - Box paths in the skill texts (`/root/dl/`, `~/.hermes/`, `/root/.hermes/`) do not exist here. Work files go to the codespace workspace or `/tmp`; per-speaker memory stays in RAM only (see `DISK_BUDGET.md`).
 - The box ran Node 22 as root; the codespace runs Node 20 as user `node` with passwordless sudo. Commands needing root use `sudo`.
 - Secrets are never in these files. Tokens/keys come from repo Codespaces secrets at setup time (see `ROUTER.md`).
-- These skills are **reference, not wired in**: the bot (`server.js`) does not load them yet. Wiring the agent to read and follow them is the next build step, after the box's skills are confirmed.
+- These skills are **reference texts**; execution goes through
+  `skills.js` (v4): 84 of 139 are WIRED (run for real via `/skill`),
+  the rest return an honest MISSING. `server.js` loads `skills.js`
+  and the AI prompt only lists wired skills. See `SKILLS_COVERAGE.md`.
 
 ## Index
 
