@@ -50,6 +50,9 @@ const browse = require('./browse');
 const SITE = 'https://jellykit.site';
 const BROWSER_NAV_TIMEOUT_MS = 90000;
 const BROWSER_STEP_TIMEOUT_MS = 30000;
+// One action-button click may take at most 5 s (bug-sweep 2026-12-02):
+// a disabled/slow button must not eat the 30 s download window.
+const CLICK_TIMEOUT_MS = 5000;
 const CLI_TIMEOUT_MS = 120000;
 const MAX_TEXT_IN = 200 * 1024; // 200 KB text input cap (same as skills.js)
 
@@ -746,14 +749,30 @@ async function readTextOutput(page, spec) {
 }
 
 async function clickActionButton(page, actionLabel) {
+  // Bug-sweep 2026-12-02 (qr-generator live smoke): two defects here.
+  // (1) Only the 'button' role was tried — the QR page is a JS app
+  // whose Download control is an <a download> LINK, so no button was
+  // found and the driver fell through to a 'Generate' button, then
+  // waited for a download that never came. The link role is now tried
+  // for every label. (2) The click used the 30 s step timeout and its
+  // failure was swallowed (.catch(() => {})) while the label was still
+  // returned as "clicked" — a disabled/slow button ate the whole
+  // download window and lied about it. The click is now bounded to
+  // 5 s and a failed click falls through to the next role/label;
+  // null means nothing was actually clicked.
   const labels = [];
   if (actionLabel) labels.push(actionLabel);
   labels.push('Download', 'Generate', 'Convert', 'Format', 'Create', 'Compress', 'دانلود', 'تولید', 'تبدیل');
   for (const label of labels) {
-    const btn = page.getByRole('button', { name: new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') }).first();
-    if ((await btn.count().catch(() => 0)) > 0) {
-      await btn.click({ timeout: BROWSER_STEP_TIMEOUT_MS }).catch(() => {});
-      return label;
+    const re = new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    for (const role of ['button', 'link']) {
+      const el = page.getByRole(role, { name: re }).first();
+      if ((await el.count().catch(() => 0)) > 0) {
+        try {
+          await el.click({ timeout: CLICK_TIMEOUT_MS });
+          return label;
+        } catch { /* try next role/label */ }
+      }
     }
   }
   return null;
@@ -812,14 +831,34 @@ async function runInBrowser(tool, args, ctx, deps) {
       }
       const outExt = tool.slug === 'qr-generator' ? 'png' : 'pdf';
       const out = args.outFile || outPath(ctx, tool.slug, outExt);
+      // The QR page renders its output live from the input (React state
+      // + QR lib): give it a beat before asking for the download.
+      if (tool.slug === 'qr-generator') await sleep(1000);
       const dl = page.waitForEvent('download', { timeout: BROWSER_STEP_TIMEOUT_MS }).catch(() => null);
       await clickActionButton(page, spec.action || 'Download');
       const download = await dl;
-      if (!download) return { ok: false, error: 'دکمه‌ی دانلود ابزار پیدا نشد یا فایل دانلود نشد.' };
-      await download.saveAs(out).catch(() => {});
-      const v = verifyFile(out);
-      if (!v.ok) return v;
-      return { ok: true, kind: 'file', out, bytes: v.bytes, detailFa: `«${tool.labelFa}» در JellyKit ساخته شد (${v.bytes} بایت).` };
+      if (download) {
+        await download.saveAs(out).catch(() => {});
+        const v = verifyFile(out);
+        if (!v.ok) return v;
+        return { ok: true, kind: 'file', out, bytes: v.bytes, detailFa: `«${tool.labelFa}» در JellyKit ساخته شد (${v.bytes} بایت).` };
+      }
+      // Bug-sweep 2026-12-02: the qr/pdf branch had NO a[download]
+      // fallback (the generic file branch below already had one) — the
+      // QR page's real control IS such a link, so the live smoke failed
+      // here. Try it before giving up.
+      const link = page.locator('a[download]').first();
+      if ((await link.count().catch(() => 0)) > 0) {
+        const dl2 = page.waitForEvent('download', { timeout: BROWSER_STEP_TIMEOUT_MS }).catch(() => null);
+        await link.click({ timeout: CLICK_TIMEOUT_MS }).catch(() => {});
+        const d2 = await dl2;
+        if (d2) {
+          await d2.saveAs(out).catch(() => {});
+          const v = verifyFile(out);
+          if (v.ok) return { ok: true, kind: 'file', out, bytes: v.bytes, detailFa: `«${tool.labelFa}» در JellyKit ساخته شد (${v.bytes} بایت).` };
+        }
+      }
+      return { ok: false, error: 'دکمه‌ی دانلود ابزار پیدا نشد یا فایل دانلود نشد.' };
     }
 
     if (!file) return { ok: false, error: 'فایل ورودی را بده.' };

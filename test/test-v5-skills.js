@@ -75,6 +75,12 @@ function stubFetch(url) {
     else payload = body({ ok: true, result: { message_id: 123, chat: { id: -100 } } });
   } else if (u.includes('t.me/s/')) {
     payload = '<html><head><title>کانال تست — Telegram</title><meta property="og:description" content="توضیح تست کانال"></head><body><div class="tgme_widget_message_wrap"></div><div class="tgme_widget_message_wrap"></div></body></html>';
+  } else if (u.includes('x.com/')) {
+    // Canned X public profile page (mirrors the real x.com/<user> OG
+    // tags — bug-sweep 2026-12-02: xProfile reads the public page now,
+    // the syndication endpoint is dead). The stub had no branch for X
+    // at all, so every X lookup 404'd in the stub.
+    payload = '<html><head><title>test User (@TestUser) / X</title><meta property="og:type" content="profile"><meta property="og:title" content="test User (@TestUser) on X"><meta property="og:description" content="103 followers · 275 following. Joined Oct 2016. See the latest conversations with @TestUser"><meta property="og:image" content="https://pbs.twimg.com/profile_images/test_400x400.jpg"></head><body></body></html>';
   } else if (u.includes('themealdb')) {
     payload = body({ meals: [{ idMeal: '52795', strMeal: 'Chicken Handi', strArea: 'Indian', strCategory: 'Chicken', strInstructions: 'Cook it well.', strIngredient1: 'Chicken', strMeasure1: '1 kg', strIngredient2: '', strMeasure2: '' }] });
   } else if (u.includes('dictionaryapi.dev')) {

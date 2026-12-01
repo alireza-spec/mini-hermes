@@ -466,13 +466,17 @@ async function main() {
       && serverSrc3.includes('if (task.cancelled) return { cancelled: true };'),
     '');
   // Approval gate 2026-12-02 00:20 added a THIRD call site: the confirm
-  // branch re-runs the recorded skill with confirmed:true.
-  check('umbrella: all skill runs go through runSkillLive (2 dispatch paths + confirm re-run)',
-    (serverSrc3.match(/await runSkillLive\(/g) || []).length === 3,
+  // branch re-runs the recorded skill with confirmed:true. The /cleanup
+  // callback added a FOURTH (bug-sweep 2026-12-02: the count was 3 until
+  // the cleanup wiring landed — every skill run must still go through
+  // runSkillLive; if this count moves again, confirm the new site is
+  // a real dispatch path before updating it).
+  check('umbrella: all skill runs go through runSkillLive (2 dispatch paths + confirm re-run + /cleanup)',
+    (serverSrc3.match(/await runSkillLive\(/g) || []).length === 4,
     '');
   check('umbrella: delete approval is a real تایید/لغو card (file-delete kind, path is the detail, yes-branch deletes for real)',
     serverSrc3.includes("if (p.kind === 'file-delete')")
-      && (serverSrc3.match(/if \(r\.needsConfirm\) \{/g) || []).length === 2
+      && (serverSrc3.match(/if \(r\.needsConfirm\) \{/g) || []).length === 3
       && serverSrc3.includes("r.confirmKind || (r.path ? 'file-delete' : 'skill-confirm')")
       && serverSrc3.includes("if (kind === 'file-delete')")
       && serverSrc3.includes('skillsMod.deleteServerFile(p.detail, true)'),

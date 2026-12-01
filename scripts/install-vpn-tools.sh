@@ -24,12 +24,46 @@ BIN_DIR="$TOOLS_DIR/bin"
 mkdir -p "$BIN_DIR"
 cd "$TOOLS_DIR" || exit 1
 
+# download_checked <url> <out> <kind> — download with --fail, up to 3
+# tries, then verify the file is really the archive it claims to be
+# (zip/gzip magic + sane size). Added 2026-12-02: the sing-box
+# download failed silently — curl -sL without --fail saved a 9-byte
+# "Not Found" body as sing-box.tar.gz and tar died on it, while the
+# identical manual curl worked (mechanism never explained). A bad
+# download must fail LOUDLY here, never reach tar/unzip.
+download_checked() {
+  local url="$1" out="$2" kind="$3" try=0 magic want size
+  case "$kind" in
+    zip)  want="504b" ;;   # "PK"
+    gzip) want="1f8b" ;;   # gzip magic
+    *) echo "DOWNLOAD: unknown kind '$kind'"; return 1 ;;
+  esac
+  while [ "$try" -lt 3 ]; do
+    try=$((try + 1))
+    rm -f "$out"
+    if curl -fsSL --retry 0 -o "$out" "$url"; then
+      magic=$(head -c 2 "$out" | od -An -tx1 | tr -d ' \n')
+      size=$(stat -c%s "$out" 2>/dev/null || echo 0)
+      if [ "$magic" = "$want" ] && [ "$size" -gt 1000000 ]; then
+        return 0
+      fi
+      echo "DOWNLOAD: $out is not a valid $kind file (try $try/3) — magic '$magic', ${size} bytes, head: $(head -c 40 "$out" 2>/dev/null | tr -d '\n' | head -c 40)"
+    else
+      echo "DOWNLOAD: curl failed for $url (try $try/3)"
+    fi
+    sleep 2
+  done
+  echo "DOWNLOAD: giving up on $url after 3 tries"
+  return 1
+}
+
 echo "=== Xray-core (zip 16.0 MB, extracted ~45.6 MB: binary 35.4 + geoip.dat 2.8 + geosite.dat 7.4) ==="
 if [ -x "$BIN_DIR/xray" ]; then
   echo "xray: already installed, skipping download"
 else
   XRAY_TAG="${XRAY_TAG:-v26.11.9}"
-  curl -sL -o xray-linux-64.zip "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/Xray-linux-64.zip" \
+  download_checked "https://github.com/XTLS/Xray-core/releases/download/${XRAY_TAG}/Xray-linux-64.zip" \
+    xray-linux-64.zip zip \
     || { echo "XRAY: download failed"; exit 1; }
   unzip -o -q xray-linux-64.zip xray geoip.dat geosite.dat \
     || { echo "XRAY: unzip failed"; exit 1; }
@@ -43,7 +77,8 @@ if [ -x "$BIN_DIR/sing-box" ]; then
   echo "sing-box: already installed, skipping download"
 else
   SINGBOX_TAG="${SINGBOX_TAG:-v1.14.7}"
-  curl -sL -o sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_TAG}/sing-box-${SINGBOX_TAG}-linux-amd64.tar.gz" \
+  download_checked "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_TAG}/sing-box-${SINGBOX_TAG}-linux-amd64.tar.gz" \
+    sing-box.tar.gz gzip \
     || { echo "SING-BOX: download failed"; exit 1; }
   tar xzf sing-box.tar.gz \
     || { echo "SING-BOX: extract failed"; exit 1; }

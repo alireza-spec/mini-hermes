@@ -162,8 +162,18 @@ echo "=== (10) per-format sweep 2026-12-02 ==="
 # fa_IR-amir/ganji/ganji_adabi/gyro/reza_ibrahim/magnoliasis (medium,
 # ~63 MB each); amir is CC0, best-documented. Caveat: ezafe is never
 # voiced; still far better than espeak-ng fa, which stays fallback.
+# NOTE 2026-12-02 (bug-sweep): gpac (MP4Box) is NOT in this line anymore.
+# Debian 13 trixie has no gpac package ("no installation candidate"),
+# and GPAC's own Ubuntu 24.04 .deb cannot install on trixie either: it
+# needs libavcodec60/libavformat60/libavutil58 (FFmpeg 6) while trixie
+# ships FFmpeg 7.1 (libavcodec61/59-series). The only remaining route
+# is building GPAC from source (~20 min, dev libs) for a tool NO code
+# uses — every MP4 operation the bot performs (trim/crop/convert/
+# compress) is already wired through ffmpeg in transform.js. So MP4Box
+# stays unwired and the verify loop below reports ffmpeg as the MP4
+# path instead of flagging MP4Box MISSING on every run.
 $SUDO apt-get install -y tesseract-ocr-ara potrace pngquant jpegoptim webp \
-  librsvg2-bin dcraw gpac qrencode zbar-tools djvulibre-bin zstd lz4 \
+  librsvg2-bin dcraw qrencode zbar-tools djvulibre-bin zstd lz4 \
   xorriso graphviz nmap shellcheck yq \
   || echo "FORMAT-APT: some package failed — see apt output above"
 # assimp-utils / megatools: own guarded lines (names verified
@@ -196,6 +206,42 @@ echo "=== (10) per-format sweep, pip: audio/midi/scene/3d/subs ==="
 python3 -m pip install --break-system-packages -q pydub ffmpeg-normalize mido \
   "scenedetect[opencv]" trimesh ffsubsync subliminal \
   || echo "FORMAT-PIP-MEDIA: pip install failed — audio/MIDI/scene/3D/subtitle tools refuse plainly without these"
+
+echo "=== pydub on Python 3.13+: audioop shim (offline, from this repo) ==="
+# Python 3.13 removed the stdlib `audioop` module. pydub 0.25.1 falls
+# back to the *standalone* `pyaudioop` package — which does NOT exist on
+# PyPI ("No matching distribution found", verified 2026-12-02) and PyPI
+# is unreachable from the codespace anyway — so `import pydub` fails on
+# 3.13 even though pydub itself installs. pydub vendors its own pure-
+# Python pyaudioop.py, but it is a Python 2 port (buffer(), true
+# division) and broken on Python 3. This repo ships a fixed Python 3
+# port at scripts/pyaudioop.py: copy it into site-packages when the
+# import fails, so `import pydub` works offline. Verified 2026-12-02 on
+# Python 3.12 with stdlib audioop blocked (simulates 3.13): slice/
+# concat/fade/overlay/mono/stereo/resample/wav-roundtrip/rms/dBFS/max
+# all pass. If the copy fails, scripted audio edits fall back to
+# ffmpeg (skills/game-audio-tools.md) and the verify loop below says so.
+if python3 -c "import pydub" >/dev/null 2>&1; then
+  echo "PYDUB: import pydub ok"
+else
+  PYLIB=$(python3 -c "import sysconfig; print(sysconfig.get_paths()['purelib'])" 2>/dev/null)
+  USERLIB=$(python3 -c "import site; print(site.getusersitepackages())" 2>/dev/null)
+  SHIM="$(cd "$(dirname "$0")" && pwd)/pyaudioop.py"
+  SHIM_OK=""
+  if [ -f "$SHIM" ]; then
+    for dest in "$PYLIB" "$USERLIB"; do
+      if [ -n "$dest" ] && cp "$SHIM" "$dest/pyaudioop.py" 2>/dev/null \
+        && python3 -c "import pydub" >/dev/null 2>&1; then
+        SHIM_OK="$dest"; break
+      fi
+    done
+  fi
+  if [ -n "$SHIM_OK" ]; then
+    echo "PYDUB: shim installed to $SHIM_OK, import pydub ok"
+  else
+    echo "PYDUB: shim install failed — scripted audio edits use ffmpeg instead"
+  fi
+fi
 
 echo "=== (10) per-format sweep, pip: code/image/data/misc/apk ==="
 # ruff: Python lint+format (binary wheel). rembg: background removal
@@ -232,9 +278,13 @@ echo "=== (10) torrent inspect: transmission-cli (best-effort, ~10 MB) ==="
 # without downloading anything. No torrent client is started.
 $SUDO apt-get install -y transmission-cli \
   || echo "TRANSMISSION: install failed — .torrent inspection refuses plainly without it"
-for t in gallery-dl spotdl instaloader streamlink snscrape aria2 tesseract pandoc qpdf mkvmerge mkvextract sqlite3 rg ncdu restic rclone ollama uv aider supabase qrencode zbarimg potrace pngquant jpegoptim cwebp rsvg-convert dcraw MP4Box djvutxt zstd lz4 xorriso megadl dot nmap shellcheck yq assimp transmission-show prettier svgo gltf-transform ruff ffsubsync sherlock; do
+for t in gallery-dl spotdl instaloader streamlink snscrape aria2 tesseract pandoc qpdf mkvmerge mkvextract sqlite3 rg ncdu restic rclone ollama uv aider supabase qrencode zbarimg potrace pngquant jpegoptim cwebp rsvg-convert dcraw djvutxt zstd lz4 xorriso megadl dot nmap shellcheck yq assimp transmission-show prettier svgo gltf-transform ruff ffsubsync sherlock; do
   if command -v "$t" >/dev/null 2>&1; then echo "  ok - $t"; else echo "  MISSING - $t"; fi
 done
+# MP4Box (gpac) is intentionally NOT in the list above: it has no
+# install route on Debian 13 trixie (see the FORMAT-APT note) and no
+# code uses it — ffmpeg is the wired MP4 path (transform.js).
+if command -v ffmpeg >/dev/null 2>&1; then echo "  ok - MP4 via ffmpeg (MP4Box/gpac unavailable on Debian 13, not needed)"; else echo "  MISSING - ffmpeg"; fi
 for m in faster_whisper piper pysubs2 bs4 feedparser youtube_transcript_api instagrapi praw mutagen ocrmypdf fitz pdf2docx camelot ebooklib fontTools pandas xlrd odf mammoth pydub ffmpeg_normalize mido scenedetect trimesh subliminal rembg weasyprint duckdb gdown androguard; do
   if python3 -c "import $m" >/dev/null 2>&1; then echo "  ok - py:$m"; else echo "  MISSING - py:$m"; fi
 done

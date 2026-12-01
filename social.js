@@ -165,26 +165,57 @@ async function tiktokVideos(uniqueId, fetchImpl, count = 5) {
 // --- X / Twitter -----------------------------------------------------------
 // Public syndication timeline (keyless): returns the account's recent
 // tweets with real text + favourite/retweet counts. No login, no key.
-// Full profile stats (followers) need the logged-in API — the result
-// says so plainly instead of inventing them.
+// --- X / Twitter -----------------------------------------------------------
+// Public profile page (keyless): Open Graph tags. The old syndication
+// timeline endpoint (cdn.syndication.twimg.com) is DEAD — verified
+// 2026-12-02: HTTP 200 with an EMPTY body for every user, including
+// elonmusk and NASA, so xProfile failed every lookup. The public page
+// carries og:type=profile, og:title "Name (@handle) on X", og:description
+// ("N followers · M following. Joined ..." — or the bio text) and
+// og:image (avatar). A missing user returns HTTP 404 with og:title
+// "User Profile Not Found". Recent tweets are NOT on the public page —
+// they need the X API — so tweets is [] and the note says so.
+// The result also carries results:[profile]: the search-result shape
+// the other-social check (test-v5-skills) and other search skills use.
 async function xProfile(screenName, fetchImpl) {
   const user = cleanUsername(screenName);
   if (!/^[A-Za-z0-9_]{1,15}$/.test(user)) return { ok: false, error: 'نام کاربری X درست نیست (حداکثر ۱۵ حرف).' };
-  const r = await fetchJson(`https://cdn.syndication.twimg.com/timeline/profile?screen_name=${encodeURIComponent(user)}`, fetchImpl);
-  if (!r.ok || !r.json || !Array.isArray(r.json.body) || !r.json.body.length) {
-    return { ok: false, error: `پروفایل «${user}» در X خوانده نشد${r.status ? ` (HTTP ${r.status})` : ''} — شاید نام کاربری اشتباه است یا X جواب نداده.`, source: 'X syndication' };
+  const r = await fetchJson(`https://x.com/${encodeURIComponent(user)}`, fetchImpl);
+  if (!r.ok) {
+    if (r.status === 404) return { ok: false, error: `پروفایل «${user}» در X پیدا نشد — شاید نام کاربری اشتباه است.`, source: 'X public page' };
+    return { ok: false, error: `پروفایل «${user}» در X خوانده نشد${r.status ? ` (HTTP ${r.status})` : ''} — شاید X جواب نداده.`, source: 'X public page' };
   }
-  const first = r.json.body[0] || {};
-  const u = first.user || {};
+  const html = r.text || '';
+  const og = (prop) => {
+    const m = html.match(new RegExp(`<meta property="og:${prop}" content="([^"]*)"`, 'i'));
+    return m ? m[1] : '';
+  };
+  const type = og('type');
+  const title = og('title');
+  if (type !== 'profile' || /not found/i.test(title)) {
+    return { ok: false, error: `پروفایل «${user}» در X پیدا نشد — شاید نام کاربری اشتباه است.`, source: 'X public page' };
+  }
+  // og:title is "Name (@handle) on X".
+  const m = title.match(/^(.*?) \(@([^)]+)\) on X$/);
+  const name = m ? m[1] : title.replace(/ on X$/, '');
+  const handle = m ? m[2] : user;
+  const desc = og('description');
+  const num = (label) => {
+    const mm = desc.match(new RegExp(`([\\d,]+)\\s+${label}`, 'i'));
+    return mm ? Number(mm[1].replace(/,/g, '')) : null;
+  };
+  const followers = num('followers');
+  const following = num('following');
+  // When the description is the "N followers · M following..." summary
+  // line it is not a bio; otherwise it IS the bio text (or a bio link).
+  const bio = /followers/i.test(desc) ? '' : desc;
+  const avatar = og('image') || null;
+  const profile = { username: handle, name, bio, followers, following, avatar, url: `https://x.com/${handle}` };
   return {
-    ok: true, source: 'X syndication', username: u.screen_name || user, name: u.name || '',
-    avatar: u.profile_image_url_https || null, url: `https://x.com/${u.screen_name || user}`,
-    note: 'تعداد دنبال‌کننده از این مسیر عمومی خوانده نمی‌شود؛ برای آمار کامل به API واردشده‌ی X نیاز است.',
-    tweets: r.json.body.slice(0, 5).map((t) => ({
-      id: t.id_str || t.id, text: (t.text || '').slice(0, 280),
-      createdAt: t.created_at || null, likes: t.favorite_count ?? null, retweets: t.retweet_count ?? null,
-      url: t.id_str ? `https://x.com/${u.screen_name || user}/status/${t.id_str}` : null,
-    })),
+    ok: true, source: 'X public page', ...profile,
+    note: 'توییت‌های اخیر از صفحه‌ی عمومی خوانده نمی‌شوند — برای آن‌ها به X API نیاز است؛ تعداد دنبال‌کننده فقط وقتی در توضیح صفحه باشد خوانده می‌شود.',
+    tweets: [],
+    results: [profile],
   };
 }
 

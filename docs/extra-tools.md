@@ -292,7 +292,7 @@ script; "verified" means proven locally on 2026-12-02 (see status).
 | Image (jpg/png/webp/gif/bmp/tiff/svg/heic/avif) | tesseract-ocr (+fas/eng/ara), potrace, pngquant, jpegoptim, webp (`cwebp`), librsvg2-bin, dcraw (RAW), rembg (+onnxruntime ~100 MB, u2net ~170 MB on first use) | yes — OCR text; format/size via ffprobe/ImageMagick | yes — optimize, trace→SVG, SVG→PNG, SVG optimize (svgo), RAW convert, bg removal | rembg u2net model downloads on FIRST USE, not pre-downloaded |
 | Audio (mp3/wav/flac/ogg/opus/m4a/aac) | ffmpeg-normalize, pydub, ffmpeg (already), sox (already) | yes — ffprobe info; transcribe via faster-whisper | yes — normalize (EBU R128), cut/convert/speed (already), Piper fa TTS out | librosa (~150 MB) skipped — no skill needs it |
 | MIDI | mido | yes — tracks/notes/length | no | — |
-| Video (mp4/mkv/webm/mov/avi/…) | ffmpeg (already), gpac (`MP4Box`), scenedetect | yes — ffprobe streams/duration/subs; scene list | yes — trim/crop/convert/compress (already in transform.js; mp4box branch is a gap, see below) | mp4box branch not wired (transform.js owned by another worker) |
+| Video (mp4/mkv/webm/mov/avi/…) | ffmpeg (already), scenedetect | yes — ffprobe streams/duration/subs; scene list | yes — trim/crop/convert/compress (already in transform.js via ffmpeg) | MP4Box/gpac: NO install route on Debian 13 trixie (no Debian package; GPAC's Ubuntu 24.04 .deb needs FFmpeg 6 libs, trixie ships FFmpeg 7) — ffmpeg is the wired MP4 path, nothing uses MP4Box (bug-sweep 2026-12-02) |
 | Subtitles (srt/vtt/ass) | faster-whisper (already), ffsubsync, subliminal | yes — cues counted, text read | yes — SRT built from text/segments, transcribed from audio, auto-synced (ffsubsync), downloaded (subliminal) | word-level sync needs Whisper (small model only) |
 
 ### 3D / font / archive / system
@@ -402,8 +402,11 @@ the script only after his تایید.
   absent → call `formats.transcribe`.
 - `server.js` `analyseFile` fallback — still "قالب X را نمی‌توانم
   بخوانم" → call `fileintake.parseFile` before the fallback.
-- `transform.js` (owned) — mp4box (gpac) branch for
-  video-convert-trim-compress; scenedetect→thumbnail branch.
+- `transform.js` (owned) — scenedetect→thumbnail branch. (The old
+  "mp4box (gpac) branch" gap is closed, not by wiring it but by
+  proving it unnecessary: MP4Box has no install route on Debian 13
+  trixie and no code uses it — ffmpeg already covers every MP4 op.
+  Bug-sweep 2026-12-02.)
 - `media.js` (owned) — film-download-prepare / video-download-yt-dlp
   Drive/Mega routing is in skills.js; the media.js download path
   itself is untouched. rembg alternative to the create.js sticker

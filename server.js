@@ -261,8 +261,13 @@ async function probeModels() {
           // Auth failure: worth the second key — break the attempt loop.
           break;
         } else {
-          // Timeout, network error, 500, …: stop trying this model.
-          modelDone = true;
+          // Timeout, network error, 500, …: transient too — retry once
+          // like 429/503. A SINGLE transient 500 must never demote the
+          // known-good primary (bug-sweep 2026-12-02: the old code gave
+          // up here immediately, so one 500 flipped PROBED_PRIMARY to
+          // whatever answered next). Only after the 2nd consecutive
+          // failure is this model unavailable for this boot.
+          if (attempt === 1) modelDone = true;
         }
       }
     }
