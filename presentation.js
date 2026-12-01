@@ -36,8 +36,13 @@ function btn(text, cb) {
   return { text, callback_data: cb };
 }
 
+// v6.4 Back label — one label everywhere (nav.js BACK_LABEL must
+// match this string; the v6.4 suite asserts it). The old label was
+// '► برگشت'; the user asked for a real برگشت option on every section.
+const BACK_LABEL = '↩ برگشت';
+
 function backHome() {
-  return { inline_keyboard: [[btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
+  return { inline_keyboard: [[btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
 }
 
 // Contextual buttons ONLY (umbrella order 2026-12-02 00:12): no canned
@@ -55,7 +60,7 @@ function contextButtons({ stopTaskId, confirmId, backHome: nav, custom } = {}) {
   if (stopTaskId) rows.push([btn('■ توقف', `task:${stopTaskId}:stop`)]);
   if (confirmId) rows.push([btn('✓ تایید', `confirm:${confirmId}:yes`), btn('✗ لغو', `confirm:${confirmId}:no`)]);
   if (Array.isArray(custom)) for (const row of custom) if (Array.isArray(row) && row.length) rows.push(row);
-  if (nav) rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  if (nav) rows.push([btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
   return rows.length ? { inline_keyboard: rows } : undefined;
 }
 
@@ -101,6 +106,8 @@ function modelText(currentModel) {
 
 function modelKeyboard(currentModel) {
   const rows = aiMod.LANES.map((m) => [btn((m === currentModel ? '✓ ' : '') + m, `model:set:${m}`)]);
+  // v6.4: Back beside Close — the model screen is a non-root view.
+  rows.push([btn(BACK_LABEL, 'nav:back')]);
   rows.push([btn('✕ بستن', 'dismiss')]);
   return { inline_keyboard: rows };
 }
@@ -122,7 +129,7 @@ const CATEGORIES = [
   { key: 'shopping', label: '◈ خرید', skills: ['product-search-lists', 'buying-assistance', 'price-tracking-analysis', 'product-checking-reviews', 'shopping-site-extraction', 'selling-listing-design', 'shopping-assistant'] },
   { key: 'travel', label: '◎ سفر', skills: ['travel', 'maps-places', 'weather-data', 'time-timezones', 'weather-analysis-forecast', 'occasions-events', 'cooking'] },
   { key: 'finance', label: '◈ مالی', skills: ['finance-currency', 'scheduled-reports', 'crypto-trading', 'financial-planning', 'payment-preparation', 'subscription-management'] },
-  { key: 'settings', label: '▤ تنظیمات و سرور', skills: ['server-status', 'settings-backup', 'credential-setup', 'draft-first-workflow', 'bot-presentation', 'account-creation', 'temp-email-accounts', 'server-file-management', 'server-rebuild-backup', 'server-security-guard', 'site-bot-health-checks', 'transient-secrets', 'security-passwords', 'reminders-notes', 'calendars', 'email', 'call-preparation', 'contacts-list', 'goals-tracking', 'health-review', 'v2ray-configs', 'vpn-proxy', 'temp-email', 'temp-numbers', 'dm-credentials', 'self-diagnostics'] },
+  { key: 'settings', label: '▤ تنظیمات و سرور', skills: ['server-status', 'settings-backup', 'credential-setup', 'draft-first-workflow', 'bot-presentation', 'account-creation', 'temp-email-accounts', 'server-file-management', 'server-rebuild-backup', 'server-security-guard', 'site-bot-health-checks', 'transient-secrets', 'security-passwords', 'reminders-notes', 'calendars', 'email', 'call-preparation', 'contacts-list', 'goals-tracking', 'health-review', 'v2ray-configs', 'vpn-proxy', 'temp-email', 'temp-numbers', 'dm-credentials', 'self-diagnostics', 'cleanup-files'] },
 ];
 
 // What to send next, per category (Vega mode-activation card: the
@@ -152,7 +159,7 @@ const HELP_SECTIONS = [
   { key: 'media', label: '❏ رسانه', commands: ['gif', 'download', 'image', 'speak', 'movie', 'radio', 'music'] },
   { key: 'build', label: '▣ ساخت و پژوهش', commands: ['doc', 'game', 'site', 'bot', 'config', 'arxiv', 'pubmed', 'research', 'drug'] },
   { key: 'files', label: '▤ فایل و یادداشت', commands: ['browse', 'login', 'readpage', 'watch', 'watchers', 'unwatch', 'watchlist', 'remind', 'reminders', 'cancelremind', 'note', 'notes'] },
-  { key: 'system', label: '▤ سیستم', commands: ['status', 'disk', 'selftest', 'limits', 'memory', 'scan', 'readiness', 'run', 'stream', 'apitap', 'whois', 'userbot', 'clean', 'mcp'] },
+  { key: 'system', label: '▤ سیستم', commands: ['status', 'disk', 'selftest', 'limits', 'memory', 'scan', 'readiness', 'run', 'stream', 'apitap', 'whois', 'userbot', 'clean', 'cleanup', 'mcp'] },
 ];
 
 const PAGE_SIZE = 20; // skill buttons per category page (2-col grid)
@@ -187,7 +194,7 @@ function helpOverviewKeyboard(sections) {
   for (let i = 0; i < secs.length; i += 2) {
     rows.push(secs.slice(i, i + 2).map((s) => btn(s.label, `help:sec:${s.key}`)));
   }
-  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  rows.push([btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
   return { inline_keyboard: rows };
 }
 
@@ -206,7 +213,7 @@ function helpSectionText(section) {
 }
 
 function helpSectionKeyboard() {
-  return { inline_keyboard: [[btn('§ همه‌ی بخش‌ها', 'menu:commands'), btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
+  return { inline_keyboard: [[btn('§ همه‌ی بخش‌ها', 'menu:commands'), btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
 }
 
 // Skills overview: the 12 categories as buttons (2-col grid).
@@ -215,7 +222,7 @@ function skillsOverviewKeyboard() {
   for (let i = 0; i < CATEGORIES.length; i += 2) {
     rows.push(CATEGORIES.slice(i, i + 2).map((c) => btn(c.label, `menu:cat:${c.key}`)));
   }
-  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  rows.push([btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
   return { inline_keyboard: rows };
 }
 
@@ -249,7 +256,7 @@ function categoryPage(catKey, page, skillInfos) {
     if (p < pages - 1) nav.push(btn('صفحه بعد ◄', `pg:${cat.key}:${p + 1}`));
     rows.push(nav);
   }
-  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  rows.push([btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
   const hint = CATEGORY_SEND_HINT[cat.key] || 'بگو چی می‌خوای';
   const text = `<b>${cat.label}</b>\n${names.length} مهارت — ${hint}.`;
   return { ok: true, text, replyMarkup: { inline_keyboard: rows }, category: cat.key, page: p, pages, total: names.length };
@@ -323,7 +330,7 @@ function getMenu(screen, opts = {}) {
     home: { text: homeLines.join('\n'), replyMarkup: homeKeyboard },
     help: { text: '§ راهنما\nهر سوالی بپرس؛ اگر جوابش به‌روز است از منبع زنده می‌گیرم و منبع و زمان را می‌گویم. /skills فهرست مهارت‌ها را نشان می‌دهد.', replyMarkup: backHome() },
     chat: { text: '✦ چت و سوال\nهر سوالی بپرس؛ اگر جوابش به‌روز است یا نمی‌دانم، اول از ابزار زنده می‌گیرم و منبع و زمان را می‌گویم.', replyMarkup: backHome() },
-    live: { text: '◉ جست‌وجوی زنده\nقیمت، آب‌وهوا، خبر و هر چیز به‌روز — از منبع زنده، با ذکر منبع و زمان.', replyMarkup: { inline_keyboard: [[btn('◈ قیمت دلار', 'live:dollar'), btn('☁ آب‌وهوا', 'live:weather')], [btn('✦ اخبار', 'live:news')], [btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] } },
+    live: { text: '◉ جست‌وجوی زنده\nقیمت، آب‌وهوا، خبر و هر چیز به‌روز — از منبع زنده، با ذکر منبع و زمان.', replyMarkup: { inline_keyboard: [[btn('◈ قیمت دلار', 'live:dollar'), btn('☁ آب‌وهوا', 'live:weather')], [btn('✦ اخبار', 'live:news')], [btn(BACK_LABEL, 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] } },
     browser: { text: '▣ مرورگر\nصفحه را باز می‌کنم، متنش را می‌خوانم و اسکرین‌شات می‌گیرم.', replyMarkup: backHome() },
     accounts: { text: '⚿ حساب‌ها و ورود\nبا مرورگر وارد سایت می‌شوم و نشست را ذخیره می‌کنم تا دفعه‌ی بعد دوباره وارد نشوم.', replyMarkup: backHome() },
     files: { text: '❏ فایل و رسانه\nفایل بفرست تا کار واقعی انجام شود (هر خروجی اول روی دیسک تایید می‌شود).', replyMarkup: backHome() },
@@ -435,7 +442,7 @@ function smartPickText(pick) {
 }
 
 module.exports = {
-  SCREENS, CATEGORIES, HELP_SECTIONS, PAGE_SIZE,
+  SCREENS, CATEGORIES, HELP_SECTIONS, PAGE_SIZE, BACK_LABEL,
   getMenu, listScreens, liveStatus, statusText, memoryText, modelText, statusPill,
   retryLine, groupCommands, helpSectionByKey, helpOverviewText, helpOverviewKeyboard,
   helpSectionText, helpSectionKeyboard, skillsOverviewText, skillsOverviewKeyboard,

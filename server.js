@@ -81,7 +81,7 @@ const watchlistMod = require('./watchlist'); // per-user watchlist store
 const currency = require('./currency'); // v4: live FX for every currency
 const heal = require('./heal'); // v4: self-healing (retry, classify, repair)
 const mocks = require('./mocks'); // v5: test mocks gated behind MINI_HERMES_TEST_MOCKS=1
-const skillsMod = require('./skills'); // v5: skill dispatcher (168 wired / 0 missing, verified by listSkills())
+const skillsMod = require('./skills'); // v5: skill dispatcher (169 wired / 0 missing, verified by listSkills())
 const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
 const mcpBridge = require('./userbot/mcp-bridge'); // v6.3: telegram-mcp sidecar bridge
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
@@ -101,6 +101,7 @@ const presentation = require('./presentation'); // Batch K port: grouped help, s
 const liveStatus = require('./live-status'); // Umbrella 00:12: reusable in-place live status + real Stop button for long tasks
 const nav = require('./nav'); // v6.4: per-chat navigation stack + ↩ برگشت on every non-root keyboard
 const selftest = require('./selftest'); // v6.4 JUDGMENT: /selftest + live disk guard (8 GB floor — the Altare lesson)
+const cleanup = require('./cleanup'); // v6.4: /cleanup section — list + delete bot-made/downloaded files (never tools/skills/code/secrets)
 const aifallback = require('./aifallback'); // v6.4: TokenRouter/Groq/OpenRouter fallback lanes (env keys only)
 const aiMod = require('./ai'); // v6.4: Pollinations last-resort text lane (no key)
 
@@ -660,6 +661,26 @@ function nextStepsKeyboard(kind) {
   for (let i = 0; i < items.length; i += 2) {
     rows.push(items.slice(i, i + 2).map(([text, cb]) => btn(text, cb)));
   }
+  return nav.ensureBackAndClose({ inline_keyboard: rows });
+}
+
+// v6.4: /cleanup list keyboard — one delete button per listed item,
+// a «حذف همه» row, then Back + Close (ensureBackAndClose). The button
+// label is plain text (symbols rule — no delete glyph in SYMBOLS.md).
+// A name whose `cleanup:del:<name>` callback would pass Telegram's
+// 64-byte callback_data cap gets NO individual button — it is still
+// deletable through «حذف همه», and the cap is asserted by the suite.
+function cleanupListKeyboard(items) {
+  const rows = [];
+  for (const it of (Array.isArray(items) ? items : []).slice(0, 50)) {
+    const name = it && typeof it.name === 'string' ? it.name : '';
+    if (!name) continue;
+    const cb = `cleanup:del:${name}`;
+    if (Buffer.byteLength(cb, 'utf8') > 64) continue;
+    const shown = name.length > 40 ? `…${name.slice(-39)}` : name;
+    rows.push([btn(`حذف ${shown}`, cb)]);
+  }
+  rows.push([btn('حذف همه', 'cleanup:all')]);
   return nav.ensureBackAndClose({ inline_keyboard: rows });
 }
 
@@ -1949,6 +1970,7 @@ const COMMANDS = [
   { name: 'disk', desc: 'وضعیت دیسک' },
   { name: 'selftest', desc: 'خودآزمایی ربات: دیسک، کلیدها، ابزارها' },
   { name: 'clean', desc: 'پاک کردن کش/لاگ/فایل‌های موقت' },
+  { name: 'cleanup', desc: 'پاک‌سازی فایل‌های دانلود/ساخته‌شده (با تایید)' },
   { name: 'limits', desc: 'محدودیت‌ها و سهمیه' },
   { name: 'memory', desc: 'وضعیت حافظه' },
   { name: 'scan', desc: 'اسکن دیسک با نوار پیشرفت' },
@@ -2635,6 +2657,12 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
       await send(text, nextStepsKeyboard('disk'));
       return true;
     }
+    case 'cleanup':
+      // v6.4: /cleanup — the cleanup-files skill lists bot-made /
+      // downloaded files (real sizes from disk) and the list message
+      // carries the per-item delete buttons (cleanupListKeyboard).
+      await runSkillWithStatus(chatId, userId, { name: 'cleanup-files' }, '');
+      return true;
     case 'status':
       await send(statusText(), nextStepsKeyboard('status'));
       return true;
@@ -5053,6 +5081,37 @@ async function handleCallbackQuery(cb) {
     }
     return;
   }
+  // v6.4: /cleanup list buttons — delete one item (cleanup:del:<name>)
+  // or all (cleanup:all). Both only PROPOSE: the skill returns the
+  // needsConfirm proposal and the generic تایید/لغو card path below
+  // handles it — nothing is removed on the list tap alone. The target
+  // is sliced off the raw data, never split on ':', because a file
+  // name may itself contain ':'.
+  if (parts[0] === 'cleanup') {
+    const args = parts[1] === 'all'
+      ? { action: 'delete-all' }
+      : { action: 'delete', target: data.slice('cleanup:del:'.length) };
+    const live = await runSkillLive(chatId, userId, 'cleanup-files', args);
+    if (!live || live.cancelled) return;
+    const { r, statusMsg } = live;
+    const finish = async (text) => {
+      if (statusMsg) await editHtml(chatId, statusMsg, text);
+      else await sendHtml(chatId, { text });
+    };
+    if (!r.ok) {
+      if (r.needsConfirm) {
+        const kind = r.confirmKind || 'skill-confirm';
+        const detail = r.confirmDetail || r.error || '';
+        await finish('در انتظار تایید — کارت تایید پایین را ببین.');
+        await createConfirm({ chat: { id: chatId }, from: { id: userId }, message_id: statusMsg }, kind, detail, { skillName: 'cleanup-files', skillArgs: r.confirmArgs || args });
+        return;
+      }
+      await finish(`پاک‌سازی خطا داد: ${escapeHtml(r.error || '')}`);
+      return;
+    }
+    await finish(`cleanup-files: ${escapeHtml(r.output || JSON.stringify(r))}`);
+    return;
+  }
   if (parts[0] === 'task') {
     const task = [...runningTasks.values(), ...aiTasks.values()].find((t) => t.id === parts[1]);
     if (!task || task.userId !== userId) return;
@@ -6839,9 +6898,9 @@ async function runSkillWithStatus(chatId, userId, sk, inputText) {
   const live = await runSkillLive(chatId, userId, sk.name, { query: inputText, text: inputText });
   if (!live || live.cancelled) return;
   const { r, statusMsg } = live;
-  const finish = async (text) => {
-    if (statusMsg) await editHtml(chatId, statusMsg, text);
-    else await sendHtml(chatId, { text });
+  const finish = async (text, markup) => {
+    if (statusMsg) await editHtml(chatId, statusMsg, text, markup);
+    else await sendHtml(chatId, markup ? { text, reply_markup: markup } : { text });
   };
   if (r.needsApproval) {
     // temp-approval proposal — same rule as the /skill path above:
@@ -6886,7 +6945,13 @@ async function runSkillWithStatus(chatId, userId, sk, inputText) {
   }
   await finish(r.ok
     ? `${escapeHtml(sk.name)}: ${escapeHtml(r.output || JSON.stringify(r))}`
-    : `مهارت «${escapeHtml(sk.name)}» خطا داد: ${escapeHtml(r.error || '')}`);
+    : `مهارت «${escapeHtml(sk.name)}» خطا داد: ${escapeHtml(r.error || '')}`,
+  // v6.4: the /cleanup list message carries its own delete buttons —
+  // one per listed item + «حذف همه» — plus Back (the list is a view,
+  // so Back must be there). Any other skill keeps no keyboard.
+  sk.name === 'cleanup-files' && r.ok && r.kind === 'cleanup-list' && Array.isArray(r.items) && r.items.length
+    ? cleanupListKeyboard(r.items)
+    : undefined);
 }
 
 async function handleTrigger(hit) {

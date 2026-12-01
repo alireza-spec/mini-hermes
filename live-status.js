@@ -64,6 +64,15 @@ function stopCallbackData(taskId) {
   return `task:${taskId}:stop`;
 }
 
+// Callback for the Back button (v6.4): stops the task first, then
+// goes back to the previous view — the SAME `nav` branch server.js
+// handles (`nav:back:task:<id>`). A running task's status message
+// must never be left behind with a ticking edit fighting the Back
+// render, so Back on a live task always stops it first. ≤64 bytes.
+function backCallbackData(taskId) {
+  return `nav:back:task:${taskId}`;
+}
+
 const STOPPED_TEXT = '■ متوقف شد — کاری تحویل داده نشد.';
 const MIN_EDIT_GAP_MS = 900; // Telegram edit throttle inside one task
 
@@ -96,7 +105,7 @@ function startLiveTask(transport, opts = {}) {
   let timer = null;
 
   const textNow = () => liveStatusText({ label, phase, detail, startedAtMs: startedAt, attempt, totalAttempts });
-  const stopMarkup = () => (withStop ? { inline_keyboard: [[{ text: '■ توقف', callback_data: stopCallbackData(id) }]] } : undefined);
+  const stopMarkup = () => (withStop ? { inline_keyboard: [[{ text: '■ توقف', callback_data: stopCallbackData(id) }], [{ text: '↩ برگشت', callback_data: backCallbackData(id) }]] } : undefined);
 
   async function doEdit(text, replyMarkup) {
     if (!messageId || finished) return false;
@@ -205,6 +214,6 @@ function startLiveTask(transport, opts = {}) {
 }
 
 module.exports = {
-  PHASE_LABELS, liveStatusText, stopCallbackData, startLiveTask,
+  PHASE_LABELS, liveStatusText, stopCallbackData, backCallbackData, startLiveTask,
   STOPPED_TEXT, MIN_EDIT_GAP_MS,
 };
