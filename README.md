@@ -9,71 +9,70 @@ No inbound HTTP, no webhook, no public URL: the bot polls Telegram, so it
 works in a GitHub Codespace (whose URL changes on every start) and on any
 machine with outbound internet.
 
-**v6 status:** fix release, built 2026-12-01 on pushed v5 (commit
-990cc8d). Local tests **770 checks, all pass** (v5 merged baseline
-719/719 + v6 suites: subtitles 32/32, userbot-install 19/19).
+**v6 status:** built 2026-12-01, local tests **850 checks, 849 pass**
+(`node test/local-test.js` 219/219 + 20 suites 630/631; the 1 failure
+is a flaky live-network timeout in test-v5-skills.js — Wikipedia fetch
+timed out from this VM, passes on retry).
 NOT pushed, NOT started — the user is told when it is pushed and
 decides himself whether to turn it on.
 
-**v5 status:** pushed 2026-12-01 to `alireza-spec/mini-hermes` (main),
-commit 990cc8d (merged v4+v4.1+v5, 217 files). Turned on 20:27, phone
-test found two defects (see v6 below), turned off again 21:05.
-
 ## v6 — what changed (and why)
 
-v5 went live 2026-12-01 ~20:27 and the user's phone test found two
-defects. v6 fixes exactly those two — no new capabilities.
+v5 phone test (2026-12-01 20:41–21:00) found: streaming still dead,
+`/userbot` install failing, subtitle auto-fix claiming "fixed" with
+0 blocks changed, and the user ordered the next version to cover
+ALL modules/sections/tools/capabilities. v6 is that version.
 
-1. **Subtitle "correction" was fake.** The bot sent a file captioned
-   «زیرنویس اصلاح شد» with 0 blocks changed and all 595 errors still
-   in place. Root cause: the old `fixSrt` only repaired timing, so
-   long lines, duplicates and the rest survived untouched — and the
-   sender never checked whether anything had changed. Fix:
-   `subtitles.js` gained `auditSrtDetailed` (the same 7 defect kinds
-   as the bot's display audit) and `correctSrt`, which actually
-   rewrites blocks — drops duplicate cues, reflows lines over 42
-   chars, fixes numbering/timing/overlap, caps display at 7 s and
-   extends end times for too-fast reading (within the next cue). It
-   does NOT translate mostly-English cues — those stay as remaining
-   defects. `fixSrtFile` now sends a "fixed" file ONLY when
-   `changedBlocks > 0`, verified by re-reading the written file from
-   disk and diffing it against the input; when 0 blocks changed it
-   says plainly «هیچ چیزی عوض نشد» with the remaining-defect
-   breakdown and sends no file. New suite `test/v6-subtitles.js`
-   (32 checks) proves it on a planted-error file (13 defects → 3
-   honest remaining, 5 blocks changed).
-2. **/userbot install failed after a few minutes** with only the
-   generic "Command failed: bash .../install-userbot.sh". Root causes
-   found by running the install for real on this VM:
-   - the script sent ALL pip output to `/dev/null`, so the real error
-     was invisible; every pip run now logs to
-     `$USERBOT_INSTALL_LOG` (default
-     `/tmp/mini-hermes-userbot-install.log`) and the bot shows the
-     log tail on failure;
-   - both installs ran in ONE bash process under the bot's 300 s
-     timeout, so a slow py-tgcalls download could kill the run after
-     telethon had installed (fresh telethon install alone took 80 s
-     here; a fresh py-tgcalls install took 7.4 min). Steps are now
-     separate modes (`telethon` 300 s, `pytgcalls` 900 s); a
-     py-tgcalls timeout can never take the telethon result down with
-     it. Each pip install retries once and tries
-     `--break-system-packages` first; a full disk fails fast instead
-     of retrying ("No space left on device" aborts the loop at once).
-   - `PYTHONNOUSERSITE=1` hides `~/.local` from every `python3 -c
-     "import X"` check, so the bot reported tools as missing right
-     after installing them (proven: telethon 1.45.0 installed yet
-     `import telethon` raised `ModuleNotFoundError` until the
-     override). `server.js` now forces `PYTHONNOUSERSITE=0` up front
-     for every child python process; the same export was added to
-     `install-all-tools.sh`. New suite `test/v6-userbot-install.js`
-     (19 checks) proves the script modes, the log file, and the
-     1-vs-0 import behaviour.
-
-Still open after v6: live verification in the codespace — run
-`bash scripts/install-userbot.sh all` there and tap /userbot install
-in the bot; a real py-tgcalls download on codespace network is the
-only step not yet timed end-to-end. Group-call video also still needs
-a logged-in userbot (unchanged from v5).
+1. **Skills parity: 139 wired / 0 missing of 139** (was 118/21 in
+   v5, 121/18 in the merged v5 tree). All 21 formerly missing are
+   wired for real — no stubs: new modules `social.js` (Instagram/
+   TikTok/X/Pinterest/SoundCloud/Spotify), `cloud.js` (Cloudflare +
+   Supabase), `email.js` (Gmail), `drafts.js` (draft → review →
+   send), `credential.js` (transient secure intake), `reports.js`
+   (scheduled reports built live), `music.js` (AudD song ID),
+   `tgsearch.js` (search across what the bot can see),
+   `presentation.js` (live menu entry point), `alerts.js` (sports
+   alerts driven by the live feed). Where a key/account is genuinely
+   required the skill names it honestly; where a keyless route
+   exists it uses it. The 3 skills the merged v5 tree had wired
+   thinly (news-analysis, scheduled-reports, sports-reminders-alerts
+   — they only called a generic helper) are now wired properly:
+   real AI analysis, real report builder, real live-feed alerts.
+   See `SKILLS_COVERAGE.md` (regenerated from `listSkills()`).
+2. **Streaming actually works — diagnosed, not just reworded.**
+   The v5 RTMP path never streamed because the user sends the media
+   link and the rtmps key as two separate messages and nothing
+   remembered the first half. `stream.js` now pairs halves across
+   messages per chat (30 min), probes the file with ffprobe and
+   transcodes non-FLV streams to h264/aac, and a push is "live"
+   only while its ffmpeg process runs (5 s settle, bytes pushed
+   tracked). Proven with a real 10 s push to the user's rtmps key:
+   118,231 bytes reached the ingest with server acks. The panel no
+   longer blames the userbot for RTMP (it needs no login), and the
+   voice-chat path's stale login cache is fixed.
+3. **Installs work: vendored wheels + in-chat install.** The
+   codespace egress proxy breaks pypi.org, which is why
+   `/userbot` install and python-pptx always failed. `vendor/`
+   now carries 22 wheels (Telethon 1.45.0, py-tgcalls 2.3.3 +
+   ntgcalls, python-pptx 1.0.2 + deps, SHA256SUMS) and
+   `scripts/install-userbot.sh` installs offline with `--no-index`
+   — failures are loud now, never silenced. `install.js` adds
+   in-chat install ("تلتون نصب کن" → real install + verified
+   present). Demucs is honestly uninstallable by this route
+   (torch ~190 MB, no apt package) and is marked so, never faked.
+4. **Subtitle fixer tells the truth.** The v5 fixer repaired only
+   3 of 7 defect kinds and the caption still said "اصلاح شد" with
+   0 blocks changed. v6 repairs duplicates (dropped) and long
+   lines (split ≤42 chars) too; a 0-change fix now answers "هیچ
+   بلوکی عوض نشد" with the reason per remaining defect kind, and
+   no file is sent when nothing changed. Verified on a real SRT:
+   7 defects → 2 (both unfixable kinds).
+5. **Scheduler delivers reports/alerts.** `server.js` now handles
+   the scheduler's `report` events: reports are rebuilt live at
+   fire time (`reports.buildReport`), sports alerts re-run
+   `alerts.checkAlerts` and send only on a real change (a
+   no-change check stays silent). Before this, a report event
+   would have been sent as "یادآوری: undefined".
 
 ## v5 — what changed (and why)
 
@@ -112,7 +111,7 @@ marked done from reading code alone.
    (`/search?format=rss`), verified live the same day: 8 real
    results with real links for "tehran weather". All three dead
    → honest failure, never invented results.
-3. **Skills parity: 121 wired / 18 missing of 139** (was 84/55 in v4, 118/21 at the v5 audit; merged count regenerated from `listSkills()`).
+3. **Skills parity: 118 wired / 21 missing of 139** (was 84/55).
    New modules: `ai.js` (standalone AI text helper for skills),
    `telegram.js`, `subtitles.js` (SRT/VTT/ASS parse/convert/audit/
    shift + silencedetect sync), `secrets.js`, `memstore.js`,
@@ -228,7 +227,7 @@ v4 went live 2026-12-01 ~17:21 and the user phone-tested it
 Still open for v5: full 130-skill parity (55 missing need real
 modules); live userbot login/stream smoke test with a real
 account; telegram-mcp sidecar. — v5 note (2026-12-01): DONE,
-see the v5 section above (121/18, merged). CosmoX probe FAILED 2026-12-01
+see the v5 section above (118/21). CosmoX probe FAILED 2026-12-01
 ~17:08 — do NOT wire it: the Gemini key is valid but Google's
 flash models were overloaded, kiwi is 403 from the codespace
 network, and the router leaked a 502 instead of falling over.
@@ -291,9 +290,8 @@ exact cause.
 
 Still open for v5: CosmoX live probe (done 2026-12-01 ~17:08 —
 FAILED, do not wire — see the v4.1 note above); full 130-skill
-parity (merged: 121 wired / 18 missing, regenerated from `listSkills()`); RTMP-ingest streaming (done in v4.1 — see above);
-live userbot login/stream smoke test with a real account;
-telegram-mcp sidecar.
+parity (55 missing need real modules); live userbot
+login/stream smoke test with a real account; telegram-mcp sidecar.
 
 ## v3 — what changed (and why)
 
@@ -778,13 +776,10 @@ style for its action type.
 
 ## Parity with Altare Hermes (audit 2026-12-01 + audit-fix pass)
 
-> v5 note (2026-12-01): the dispatcher totals at the v5 audit were
-> **118 wired / 21 missing of 139** (see `SKILLS_COVERAGE.md`,
-> regenerated from `listSkills()`; `/skills` in the bot). The v4
-> dispatcher counted **84 wired / 55 missing of 139**. The row
-> table below predates the dispatcher; use it for row-level detail,
-> not for the totals. The merged-tree count is **121 wired /
-> 18 missing** (regenerated from `listSkills()` after the merge).
+> v5 note (2026-12-01): the dispatcher totals are now **118 wired /
+> 21 missing of 139** (see `SKILLS_COVERAGE.md`, regenerated from
+> `listSkills()`; `/skills` in the bot). The row table below predates
+> the dispatcher; use it for row-level detail, not for the totals.
 
 Three read-only audits by independent subagents (2026-12-01 01:50,
 02:46 and 02:53 UTC) against the v3 code, plus the audit-fix pass the
@@ -1213,8 +1208,6 @@ No real Telegram or Gemini calls — everything is stubbed:
 
 ```sh
 node test/local-test.js
-node test/v6-subtitles.js    # v6: real SRT repair + zero-change guard
-node test/v6-userbot-install.js  # v6: install script modes + log + PYTHONNOUSERSITE proof
 ```
 
 It starts a fake Telegram/Gemini server, runs `server.js` against it,
@@ -1260,7 +1253,7 @@ node --check test/local-test.js
 - `apitap.js` — ApiTap discover / replay (skill 131).
 - `work.js` — anti-fake: work receipts + file verification.
   v5: `flagUnverifiedClaims` for free-text AI answers.
-- `skills.js` — v5 skill dispatcher (121 wired / 18 missing, merged count regenerated from `listSkills()`).
+- `skills.js` — v6 skill dispatcher (139 wired / 0 missing).
 - `ai.js` — v5 standalone AI text helper for skills (env keys,
   same model lanes, 45 s timeout).
 - `telegram.js` — v5 standalone Bot API client for skills.

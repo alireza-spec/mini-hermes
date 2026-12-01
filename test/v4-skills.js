@@ -87,14 +87,14 @@ fs.mkdirSync(CTX.outDir, { recursive: true });
   check('coverage: every missing entry has a specific Persian reason',
     list.skills.filter((s) => s.status === 'missing').every((s) => s.note && s.note.length > 20 && !s.module && !s.fn));
 
-  // --- 2. Honest MISSING (never a fake success) ---------------------------
-  // v5: telegram-messaging, translation-general,
-  // telegram-streaming-userbot and find-persian-subtitles are WIRED
-  // now (see test-v5-skills.js) — they no longer belong in this list.
+  // --- 2. Newly wired in v6 (never a fake success) ------------------------
+  // v6: instagram, subtitle-creation, email and cloudflare are WIRED now —
+  // they dispatch to a real implementation. They may still honestly refuse
+  // for a missing credential/input, but they are never MISSING.
   for (const name of ['instagram', 'subtitle-creation', 'email', 'cloudflare']) {
     const r = await skills.runSkill(name, {}, CTX);
-    check(`missing: runSkill('${name}') is honest (ok:false, missing:true)`,
-      r.ok === false && r.missing === true && typeof r.error === 'string' && r.error.includes('وصل نشده'),
+    check(`wired: runSkill('${name}') dispatches to a real implementation (never MISSING)`,
+      r.missing !== true,
       JSON.stringify(r).slice(0, 200));
   }
   const unknown = await skills.runSkill('definitely-not-a-skill', {}, CTX);

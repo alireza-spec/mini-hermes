@@ -60,16 +60,6 @@
 //   plainly when one is missing instead of pretending a job ran.
 'use strict';
 
-// v6: PYTHONNOUSERSITE=1 hides ~/.local site-packages from every child
-// `python3` this process spawns (proven on this VM: telethon 1.45.0 was
-// installed yet `python3 -c "import telethon"` raised ModuleNotFoundError
-// until the override). That made the bot report tools as "not installed"
-// right after installing them. Un-hide the user site once, up front, so
-// every tool check (checkTools, stream.py --check, chartstool, Persian
-// PNG) sees the same packages pip installed. Harmless where the variable
-// is unset (the codespace): setting it to '0' changes nothing there.
-process.env.PYTHONNOUSERSITE = '0';
-
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -91,11 +81,14 @@ const watchlistMod = require('./watchlist'); // per-user watchlist store
 const currency = require('./currency'); // v4: live FX for every currency
 const heal = require('./heal'); // v4: self-healing (retry, classify, repair)
 const mocks = require('./mocks'); // v5: test mocks gated behind MINI_HERMES_TEST_MOCKS=1
-const skillsMod = require('./skills'); // v5: skill dispatcher (118 wired / 21 missing, verified by listSkills())
+const skillsMod = require('./skills'); // v5: skill dispatcher (139 wired / 0 missing, verified by listSkills())
 const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
 const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
-const subtitles = require('./subtitles'); // v6: deterministic SRT audit + repair (correctSrt)
+const installer = require('./install'); // v6: in-chat tool install (route table + verify)
+const subtitles = require('./subtitles'); // v6: SRT line-split + honest fix caption (pure, no AI/network)
+const reports = require('./reports'); // v6: scheduled reports (built live at fire time)
+const alerts = require('./alerts'); // v6: sports alerts driven by the live feed
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -476,7 +469,7 @@ const UI_TEXT = {
   submenuFiles: '❏ فایل و رسانه\nفایل بفرست تا کار واقعی انجام شود (هر خروجی اول روی دیسک تایید می‌شود):\n• ✎ زیرنویس: اصلاح با شمارش تغییرات\n• ❏ سند: ورد، اکسل، پاورپوینت، PDF — ساخت، ویرایش، جست‌وجو، تبدیل\n• ♪ صدا: برش، سرعت، میکس، جداسازی وکال\n• ◫ گیف از عکس و ویدیو',
   submenuKnowledge: '✦ دانش\nاز منبع‌های آزاد و واقعی، با ذکر منبع:\n• ✦ پژوهش: مقاله و کتاب (OpenAlex، arXiv، PubMed، DOAJ)\n• ✚ پزشکی: دارو و بیماری (openFDA، MedlinePlus) — فقط اطلاعات عمومی\n• ▣ سینما: فیلم و سریال (TMDB)\n• ⚽ ورزش: نتیجه‌ی زنده و جدول (FotMob، SofaScore، ESPN)\n• ♪ رادیو و تلویزیون: همه‌ی کشورها\n• ♫ موسیقی: اطلاعات و پیش‌نمایش ۳۰ ثانیه‌ای',
   submenuGamedev: '▣ بازی و توسعه\n• بازی HTML5 می‌سازم (دو‌بعدی و سه‌بعدی) و قبل از تحویل با node --check و مرورگر تستش می‌کنم\n• سایت کامل می‌سازم (تک‌فایل یا چندفایل) و تستش می‌کنم\n• بات تلگرام می‌سازم (اسکافلد واقعی + راهنمای BotFather)\n• بازی وب روی هر گوشی و کامپیوتری اجرا می‌شود؛ نسخه‌ی بومی (APK یا باینری) نمی‌سازم',
-  submenuStream: '► پخش گروهی\nفیلم و صدا را در تماس گروهی پخش می‌کنم (از راه یوزربات، نه Bot API):\n• بنویس «پخش کن <فایل>» در گروه\n• کنترل: توقف موقت، ادامه، توقف، صف\n• فقط وقتی یوزربات وارد شده و کداسپیس روشن است؛ کیفیت با ۲ هسته و پهنای باند محدود است',
+  submenuStream: '► پخش گروهی\nدو راه برای پخش هست:\n• پخش زنده (RTMP) — بدون یوزربات: لینک فایل (mkv/mp4/webm) + کلید rtmps پخش زنده‌ی تلگرام را بفرست (در دایرکت یا گروه)؛ لینک و کلید را جدا جدا هم بفرستی ترکیبشان می‌کنم\n• تماس گروهی (یوزربات): بنویس «پخش کن <فایل>» در گروه — فقط وقتی یوزربات وارد شده و کداسپیس روشن است؛ کیفیت با ۲ هسته و پهنای باند محدود است\n• کنترل: توقف موقت، ادامه، توقف، صف',
   submenuSystem: '▤ سیستم\nوضعیت واقعی ربات و کداسپیس:',
   submenuChat: '✦ چت و سوال\nهر سوالی بپرس؛ اگر جوابش به‌روز است یا نمی‌دانم، اول از ابزار زنده می‌گیرم و منبع و زمان را می‌گویم.',
   browserAskUrl: 'آدرس صفحه را بفرست؛ مثلاً «باز کن https://example.com».',
@@ -2556,6 +2549,24 @@ async function handleMusic(chatId, userId, query) {
 // creates one says so plainly.
 const scheduler = new schedule.Scheduler(async (ev) => {
   try {
+    if (ev.type === 'report') {
+      // v6: scheduled reports + sports alerts. Reports are rebuilt LIVE
+      // at fire time (never stale content); alerts fire only on a real
+      // change in the live feed — a no-change check stays silent.
+      if (ev.kind === 'sports-alerts') {
+        const res = await alerts.checkAlerts(ev.userId);
+        if (!res.ok) {
+          await sendHtml(ev.chatId, { text: `⚽ هشدار مسابقه خوانده نشد: ${escapeHtml(res.error || '')}` });
+        } else if ((res.alerts || []).length) {
+          await sendHtml(ev.chatId, { text: `⚽ هشدار مسابقه:\n${escapeHtml(res.alerts.map((a) => a.text).join('\n'))}` });
+        }
+      } else {
+        const rep = await reports.buildReport(ev.kind, { userId: ev.userId });
+        if (rep.ok) await sendHtml(ev.chatId, { text: `✦ گزارش «${escapeHtml(ev.kind)}»:\n${escapeHtml(rep.text)}` });
+        else await sendHtml(ev.chatId, { text: `✦ گزارش ساخته نشد: ${escapeHtml(rep.error || '')}` });
+      }
+      return;
+    }
     await sendHtml(ev.chatId, { text: `⏰ یادآوری: ${escapeHtml(ev.text)}\n(ربات فقط وقتی بیدار است یادآوری می‌فرستد.)` });
   } catch { /* chat gone — drop it */ }
 });
@@ -2826,16 +2837,34 @@ function streamControllerFor(chatId) {
       videoCapable: process.env.STREAM_VIDEO_CAPABLE === '1',
     }));
   }
-  return streamControllers.get(chatId);
+  // v6: refresh auth on every access — a controller created before
+  // /userbot login kept stale loggedIn=false forever and refused
+  // every group stream even after a successful login.
+  const c = streamControllers.get(chatId);
+  c.refreshAuth(mocks.mockOn('STREAM_MOCK') ? true : userbotLoggedIn(), process.env.STREAM_VIDEO_CAPABLE === '1');
+  return c;
 }
 
-function streamStatusText(ctrl) {
+// v6: the live RTMP push (if any) for a chat, as an honest status line.
+// rtmpStatus() is the registry truth (state + real bytes pushed); the
+// chat-local rtmpPushes entry alone has no state.
+function rtmpPanelLine(chatId) {
+  const push = rtmpPushes.get(chatId);
+  if (!push) return streamMod.rtmpStatusLine(null, TOOLS.ffmpeg);
+  const st = streamMod.rtmpStatus(push.id);
+  if (!st.ok) return streamMod.rtmpStatusLine(null, TOOLS.ffmpeg);
+  return streamMod.rtmpStatusLine({ state: st.state, startedAt: st.startedAt, error: st.error }, TOOLS.ffmpeg);
+}
+
+function streamStatusText(ctrl, chatId) {
   const s = ctrl.state;
   const cur = ctrl.current;
-  const lines = [`<b>► پخش گروهی:</b> ${s === 'playing' ? 'در حال پخش' : s === 'paused' ? 'متوقف موقت' : 'فعال نیست'}`];
+  const liveRtmp = chatId !== undefined && rtmpPushes.has(chatId);
+  const lines = [`<b>► پخش گروهی:</b> ${s === 'playing' ? 'در حال پخش' : s === 'paused' ? 'متوقف موقت' : liveRtmp ? 'پخش زنده‌ی RTMP فعال است' : 'فعال نیست'}`];
   if (cur) lines.push(`فایل: <code>${escapeHtml(cur.title || cur.file)}</code>`);
   if (ctrl.queue.length) lines.push(`صف: ${ctrl.queue.length} مورد`);
   if (!ctrl.loggedIn) lines.push(UI_TEXT.userbotNotLoggedIn);
+  if (chatId !== undefined) lines.push(rtmpPanelLine(chatId));
   return lines.join('\n');
 }
 
@@ -2848,6 +2877,13 @@ async function handleStreamCommand(chatId, userId, args, msg) {
     return;
   }
   if (scanned.rtmpUrl && !scanned.mediaUrl) {
+    // v6: the file link may have arrived in an earlier message — the
+    // pair combines across messages (30 min), it is not lost.
+    const pair = streamMod.rememberStreamPart(pendingStreamParts, chatId, { rtmpUrl: scanned.rtmpUrl });
+    if (pair) {
+      await startRtmpFlow(chatId, pair.mediaUrl, pair.rtmpUrl);
+      return;
+    }
     await sendHtml(chatId, { text: 'کلید پخش زنده (rtmps) را فرستادی، ولی لینک فایل را نفرستادی — بدون فایل چیزی برای پخش نیست. لینک مستقیم فایل (mkv/mp4/webm) را هم بفرست تا همان را زنده پخش کنم.' });
     return;
   }
@@ -2873,7 +2909,7 @@ async function handleStreamCommand(chatId, userId, args, msg) {
     await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
     return;
   }
-  await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+  await sendHtml(chatId, { text: streamStatusText(ctrl, chatId), reply_markup: streamKeyboard() });
 }
 
 // --- Documents / games / dev ------------------------------------------------
@@ -3617,59 +3653,18 @@ async function handleCallbackQuery(cb) {
       return;
     }
     if (parts[1] === 'install') {
-      // v6: two separate steps with their own timeouts + the install log
-      // tail on failure. v5 ran both steps in ONE bash call under a
-      // 300 s timeout and threw away all output, so a slow py-tgcalls
-      // download killed the run AFTER telethon had installed — and the
-      // user only ever saw the generic "Command failed: bash ...".
-      const logFile = '/tmp/mini-hermes-userbot-install.log';
-      const runStep = (step, timeoutMs) => new Promise((resolve) => {
-        execFile('bash', [path.join(__dirname, 'scripts', 'install-userbot.sh'), step],
-          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, USERBOT_INSTALL_LOG: logFile } },
-          (err, stdout, stderr) => {
-            const out = `${stdout || ''}\n${stderr || ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
-            resolve({ ok: !err, timedOut: !!(err && err.killed), tail: out.slice(-5), code: err ? err.code : 0 });
-          });
+      await editHtml(chatId, msg.message_id, '▣ در حال نصب ابزارهای یوزربات…', backHomeKeyboard());
+      const healed = await heal.healTool('Telethon', async () => {
+        const env = await userbotEnv();
+        if (!env || !env.telethon) throw new Error('Telethon نصب نیست');
+        return { ok: true };
+      }, async () => {
+        await new Promise((resolve, reject) => {
+          execFile('bash', [path.join(__dirname, 'scripts', 'install-userbot.sh')], { timeout: 300000 }, (err) => (err ? reject(err) : resolve()));
+        });
       });
-      const readLogTail = () => {
-        try {
-          const lines = fs.readFileSync(logFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
-          return lines.slice(-5);
-        } catch { return []; }
-      };
-      const envBefore = await userbotEnv();
-      if (envBefore && envBefore.telethon && envBefore.pytgcalls) {
-        await editHtml(chatId, msg.message_id, 'Telethon و py-tgcalls هر دو نصب‌اند؛ چیزی برای نصب نبود.', backHomeKeyboard());
-        return;
-      }
-      await editHtml(chatId, msg.message_id, '▣ در حال نصب Telethon… (مرحله ۱ از ۲)', backHomeKeyboard());
-      const t = await runStep('telethon', 300000);
-      const envMid = await userbotEnv();
-      if (!t.ok || !(envMid && envMid.telethon)) {
-        const tail = [...t.tail, ...readLogTail()].slice(-5);
-        heal.recordDiagnosis([{ step: 'telethon', ok: false, detail: tail.join(' | ') || 'بدون خروجی نصب' }], '');
-        await editHtml(chatId, msg.message_id, `نصب Telethon نشد${t.timedOut ? ' (وقت ۵ دقیقه‌ای تمام شد)' : ''} — علت را از خروجی نصب می‌بینی:\n${escapeHtml(tail.join('\n') || 'بدون خروجی — فایل نصب خالی است.')}\nدوباره «نصب» را بزن؛ اگر باز هم نشد، همین پیام را برای بررسی بفرست.`, backHomeKeyboard());
-        return;
-      }
-      await editHtml(chatId, msg.message_id, '▣ Telethon نصب شد ✓ — در حال نصب py-tgcalls… (مرحله ۲ از ۲، چند دقیقه طول می‌کشد)', backHomeKeyboard());
-      const p = await runStep('pytgcalls', 900000);
       const env2 = await userbotEnv();
-      const status = env2 ? `\nTelethon: ${env2.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env2.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env2.ffmpeg ? 'هست' : 'نیست'}` : '';
-      if (env2 && env2.telethon && env2.pytgcalls) {
-        await editHtml(chatId, msg.message_id, `یوزربات آماده شد — Telethon و py-tgcalls هر دو نصب‌اند.${status}`, backHomeKeyboard());
-      } else if (env2 && env2.telethon) {
-        const tail = [...p.tail, ...readLogTail()].slice(-5);
-        heal.recordDiagnosis([{ step: 'pytgcalls', ok: false, detail: tail.join(' | ') || 'بدون خروجی نصب' }], '');
-        await editHtml(chatId, msg.message_id, `Telethon نصب شد ✓ ولی py-tgcalls نصب نشد${p.timedOut ? ' (وقت ۱۵ دقیقه‌ای تمام شد)' : ''} — ورود به یوزربات ممکن است، ولی پخش ویدیویی تماس گروهی در دسترس نیست.${tail.length ? `\nآخرین خطای نصب:\n${escapeHtml(tail.join('\n'))}` : ''}${status}`, backHomeKeyboard());
-      } else if (!env2) {
-        // v6.1 (review catch): the env check itself failed — do not claim
-        // telethon is missing when the check never ran.
-        heal.recordDiagnosis([{ step: 'telethon-verify', ok: false, detail: 'بررسی وضعیت نصب اجرا نشد (stream.py --check خروجی نداد)' }], '');
-        await editHtml(chatId, msg.message_id, 'نصب انجام شد ولی نتوانستم وضعیت نصب را بررسی کنم (بررسی محیط خروجی نداد) — دوباره «نصب» را بزن؛ اگر باز هم همین پیام آمد، خبرم کن.', backHomeKeyboard());
-      } else {
-        heal.recordDiagnosis([{ step: 'telethon-verify', ok: false, detail: 'پس از نصب، Telethon تایید نشد' }], '');
-        await editHtml(chatId, msg.message_id, `نصب کامل نشد — Telethon هم تایید نشد.${status}`, backHomeKeyboard());
-      }
+      await editHtml(chatId, msg.message_id, `${escapeHtml(healed.detail)}${env2 ? `\nTelethon: ${env2.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env2.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env2.ffmpeg ? 'هست' : 'نیست'}` : ''}`, backHomeKeyboard());
       return;
     }
     return;
@@ -3686,7 +3681,7 @@ async function handleCallbackQuery(cb) {
         await sendTelegramFile(file.kind === 'video' ? 'sendVideo' : file.kind === 'audio' ? 'sendAudio' : 'sendDocument', chatId, file.path, file.name);
         return;
       }
-      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `پخش نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl, chatId) : `پخش نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'pause') {
@@ -3697,7 +3692,7 @@ async function handleCallbackQuery(cb) {
         return;
       }
       const r = await ctrl.pause();
-      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `متوقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl, chatId) : `متوقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'resume') {
@@ -3706,7 +3701,7 @@ async function handleCallbackQuery(cb) {
         return;
       }
       const r = await ctrl.resume();
-      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `ادامه نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl, chatId) : `ادامه نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'stop') {
@@ -3719,11 +3714,11 @@ async function handleCallbackQuery(cb) {
         return;
       }
       const r = await ctrl.stop();
-      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `توقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl, chatId) : `توقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'queue') {
-      await editHtml(chatId, msg.message_id, streamStatusText(ctrl), streamKeyboard());
+      await editHtml(chatId, msg.message_id, streamStatusText(ctrl, chatId), streamKeyboard());
       return;
     }
     return;
@@ -4052,6 +4047,39 @@ function auditSrt(text) {
   });
   return { blocks, defects };
 }
+// v6: also drops exact duplicate blocks and splits over-long lines at
+// word boundaries (max 42 chars, via subtitles.splitLongSrtLines).
+// Returns { text, changedBlocks, removed, split } — changedBlocks counts
+// blocks actually touched (dropped + text/timing changed), NOT renumber
+// shifts, so the caption never claims more work than the fixer did.
+function fixSrt(text) {
+  const { blocks } = auditSrt(text);
+  const fixed = [];
+  let prevEnd = -1;
+  let prevText = '';
+  let changedBlocks = 0;
+  let removed = 0;
+  let split = 0;
+  blocks.forEach((b) => {
+    // Exact duplicate of the previous kept block: drop it. The v5 fixer
+    // kept every duplicate — the user's 595-defect file was mostly these.
+    if (b.text && b.text === prevText) { removed++; changedBlocks++; return; }
+    let start = srtTimeToMs(b.start);
+    let end = srtTimeToMs(b.end);
+    let touched = false;
+    if (end <= start) { end = start + 1000; touched = true; }
+    if (start < prevEnd) { start = prevEnd + 40; touched = true; }
+    if (end <= start) { end = start + 1000; touched = true; }
+    let outText = b.text;
+    const splitText = subtitles.splitLongSrtLines(b.text);
+    if (splitText !== b.text) { outText = splitText; split++; touched = true; }
+    if (touched) changedBlocks++;
+    fixed.push(`${fixed.length + 1}\n${srtMsToTime(start)} --> ${srtMsToTime(end)}\n${outText}`);
+    prevEnd = end;
+    prevText = b.text;
+  });
+  return { text: fixed.join('\n\n') + '\n', changedBlocks, removed, split };
+}
 function srtToVtt(text) {
   const blocks = parseSrt(text);
   const out = ['WEBVTT', ''];
@@ -4140,44 +4168,32 @@ async function makeGifFlow(userId, chatId, file, text) {
 }
 
 async function fixSrtFile(userId, chatId, file) {
-  // v6 anti-fake (hard rule): a "fixed" file is sent ONLY when blocks
-  // actually changed — counted by the corrector AND verified by
-  // re-reading the written file from disk and diffing it against the
-  // input. v5 sent the file with caption «اصلاح شد» while 0 blocks had
-  // changed (the corrector only fixed timing, so long lines, duplicates
-  // and the rest survived untouched). If nothing changed, say so plainly
-  // and send NO file as fixed.
+  // v3 anti-fake: count the real diff (audit before/after) and verify
+  // the output on disk BEFORE sending. The reply states what really
+  // changed — counted by code, not by the model.
+  // v6 honesty: a 0-change fix NEVER says "اصلاح شد". When the fixer
+  // touches nothing, the bot says plainly that nothing changed and why,
+  // and sends no file (it would be identical to the original).
   const receipt = work.createReceipt('srt-fix');
   receipt.markTool('srt-fix');
   try {
     const text = fs.readFileSync(file.path, 'utf8');
-    const corrected = subtitles.correctSrt(text);
-    if (!corrected.ok) { await sendHtml(chatId, { text: `تصحیح نشد: ${escapeHtml(corrected.error || 'زیرنویس خوانده نشد.')}` }); return; }
-    const before = corrected.before;
-    const after = corrected.after;
-    const fixedCount = Math.max(0, before.defectCount - after.defectCount);
-    const outPath = file.path.replace(/\.[^.]+$/, '') + '-fixed.srt';
-    fs.writeFileSync(outPath, corrected.out);
-    // Verify from DISK: re-read the written file and diff it against
-    // the input — the in-memory string is not proof.
-    const onDisk = fs.readFileSync(outPath, 'utf8');
-    const diskChanged = work.countChangedBlocks(text, onDisk);
-    const verified = await work.verifyFile(outPath);
-    receipt.finish(outPath);
-    if (corrected.changedBlocks === 0 || diskChanged.changedBlocks === 0) {
-      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
-      // v6.1 (review catch): report what REMAINS (after), never what was
-      // there before — the breakdown must not claim defects that the
-      // corrector already fixed.
-      const byKind = {};
-      for (const d of after.defects) byKind[d.kind] = (byKind[d.kind] || 0) + 1;
-      const remaining = Object.entries(byKind).map(([k, n]) => `${k}: ${n}`).join('، ');
-      await sendHtml(chatId, { text: `هیچ چیزی عوض نشد — ${after.defectCount} ایراد هنوز هست${remaining ? ` (${remaining})` : ''}. فایل اصلاح‌شده‌ای نفرستادم، چون چیزی برای اصلاح نبود (ایرادهای باقی‌مانده با اصلاح خودکار درست نمی‌شوند).` });
+    const before = auditSrt(text);
+    const result = fixSrt(text);
+    const fixed = result.text;
+    const after = auditSrt(fixed);
+    if (result.changedBlocks === 0) {
+      const caption = subtitles.buildSrtFixCaption({ blocks: before.blocks.length, beforeDefects: before.defects, afterDefects: after.defects, changedBlocks: 0 });
+      await sendHtml(chatId, { text: caption.text });
       return;
     }
+    const outPath = file.path.replace(/\.[^.]+$/, '') + '-fixed.srt';
+    fs.writeFileSync(outPath, fixed);
+    const verified = await work.verifyFile(outPath);
+    receipt.finish(outPath);
+    const caption = subtitles.buildSrtFixCaption({ blocks: before.blocks.length, beforeDefects: before.defects, afterDefects: after.defects, changedBlocks: result.changedBlocks, verified });
     await sendAction(chatId, 'upload_document');
-    await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath),
-      `زیرنویس اصلاح شد: ${before.cues} بلوک، ${before.defectCount} ایراد بود، ${fixedCount} ایراد رفع شد، ${after.defectCount} ایراد ماند، ${corrected.changedBlocks} بلوک عوض شد (${verified.lines} خط، ${verified.bytes} بایت).`);
+    await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath), caption.text);
     try { fs.unlinkSync(outPath); } catch { /* ignore */ }
   } catch (err) {
     await sendHtml(chatId, { text: `تصحیح نشد: ${escapeHtml(err.message)}` });
@@ -5036,6 +5052,13 @@ function scanStreamUrls(text) {
 // v4.1 — active RTMP-ingest pushes: chatId -> { id, file, title, startedAt }.
 const rtmpPushes = new Map();
 
+// v6 — half-sent stream pairs: chatId -> { mediaUrl?, rtmpUrl?, at }.
+// The media link and the rtmps key often arrive as two separate
+// messages; the first half waits here up to 30 min for the second
+// (see stream.js rememberStreamPart). Only URLs are stored, never
+// the full key in any reply — the key itself is never logged.
+const pendingStreamParts = new Map();
+
 // v4.1 — RTMP-ingest flow: download the media file for real, then push
 // it with ffmpeg to the Telegram live-stream ingest key. Works in DM
 // AND in groups, with NO userbot login (the key itself is the
@@ -5043,6 +5066,7 @@ const rtmpPushes = new Map();
 // ffmpeg is actually pushing.
 async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
   const masked = streamMod.maskRtmpUrl(rtmpUrl);
+  pendingStreamParts.delete(chatId); // the pair is complete; drop any stored half
   const status = await sendHtml(chatId, { text: `► پخش زنده — در حال دانلود فایل…\n<code>${escapeHtml(masked)}</code>` });
   const statusId = status && status.message_id;
   const editStatus = async (text, markup) => {
@@ -5079,7 +5103,7 @@ async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
   }
   const title = path.basename(dl.out);
   rtmpPushes.set(chatId, { id: push.id, file: dl.out, title, startedAt: Date.now() });
-  await editStatus(`► پخش زنده شروع شد — در حال پخش است.\nفایل: <code>${escapeHtml(title)}</code> (${sizeMb.toFixed(1)} مگابایت)\nمقصد: <code>${escapeHtml(masked)}</code>\nبرای توقف، دکمه‌ی توقف را بزن.`, streamKeyboard());
+  await editStatus(`► پخش زنده شروع شد — در حال پخش است.\nفایل: <code>${escapeHtml(title)}</code> (${sizeMb.toFixed(1)} مگابایت)\nمقصد: <code>${escapeHtml(masked)}</code>\n${escapeHtml(push.argsNote || '')}\nبرای توقف، دکمه‌ی توقف را بزن.`, streamKeyboard());
 }
 
 // v4: a free-text stream request ("اینو استریم کن" + link) either starts
@@ -5098,10 +5122,23 @@ async function handleFreeTextStream(chatId, userId, sr, msg) {
     return;
   }
   if (rtmpUrl && !mediaUrl) {
+    // v6: the file link may have arrived in an earlier message — the
+    // pair combines across messages (30 min), it is not lost.
+    const pair = streamMod.rememberStreamPart(pendingStreamParts, chatId, { rtmpUrl });
+    if (pair) {
+      await startRtmpFlow(chatId, pair.mediaUrl, pair.rtmpUrl);
+      return;
+    }
     await sendHtml(chatId, { text: 'کلید پخش زنده (rtmps) را فرستادی، ولی لینک فایل را نفرستادی — بدون فایل چیزی برای پخش نیست. لینک مستقیم فایل (mkv/mp4/webm) را هم بفرست تا همان را زنده پخش کنم.' });
     return;
   }
   if (mediaUrl && !rtmpUrl) {
+    // v6: the rtmps key may have arrived in an earlier message.
+    const pair = streamMod.rememberStreamPart(pendingStreamParts, chatId, { mediaUrl });
+    if (pair) {
+      await startRtmpFlow(chatId, pair.mediaUrl, pair.rtmpUrl);
+      return;
+    }
     if (!isGroup) {
       await sendHtml(chatId, { text: 'لینک فایل را فرستادی. برای پخش زنده بدون یوزربات، لینک rtmps پخش زنده‌ی تلگرام را هم بفرست (همان کلیدی که تلگرام برای «پخش زنده» می‌دهد)؛ یا در گروه بنویس «پخش کن» تا از راه یوزربات پخش کنم.' });
       return;
@@ -5129,7 +5166,7 @@ async function handleFreeTextStream(chatId, userId, sr, msg) {
       await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
       return;
     }
-    await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+    await sendHtml(chatId, { text: streamStatusText(ctrl, chatId), reply_markup: streamKeyboard() });
     return;
   }
   await sendHtml(chatId, { text: UI_TEXT.streamAskFile });
@@ -5479,6 +5516,18 @@ async function handleTrigger(hit) {
       const curWord = cleanText.split(/\s+/).map((w) => currency.resolveCurrency(w.replace(/[؟?.,!]+$/g, ''))).find(Boolean)
         || currency.resolveCurrency(cleanText);
       if (curWord) { await handleLiveCurrency(chatId, userId, cleanText); return; }
+    }
+    // (d) v6 — in-chat install request ("تلتون نصب کن",
+    // "yt-dlp رو نصب کن"): a real install + verify, never a
+    // chat-only promise. DM or owner only — a granted group user
+    // must not trigger apt/pip in the box.
+    if (isPrivate || hit.isOwner) {
+      const installReq = installer.parseInstallRequest(cleanText);
+      if (installReq) {
+        const r = await installer.installTool(installReq);
+        await sendHtml(chatId, { text: installer.installResultText(r), reply_to_message_id: msg.message_id });
+        return;
+      }
     }
   }
 

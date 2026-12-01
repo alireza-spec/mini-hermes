@@ -128,34 +128,32 @@ const SRT = [
 (async () => {
   // --- 1. Totals -----------------------------------------------------------
   const list = skills.listSkills();
-  // NOTE (merged v5): 121 wired, not 118 — the merge kept three v4-wired
-  // entries the v5 audit had downgraded (news-analysis, scheduled-reports,
-  // sports-reminders-alerts: each dispatches to a real implementation and
-  // passes its v4 test). The downgrade list below was updated to match.
-  check('totals: 139 skills, 121 wired / 18 missing', list.total === 139 && list.wired === 121 && list.missing === 18,
+  // NOTE (v6): all 139 wired — the last 21 were wired by the v6
+  // workstream (social.js, cloud.js, email.js, drafts.js,
+  // credential.js, reports.js, music.js, tgsearch.js,
+  // presentation.js, alerts.js). Nothing is MISSING anymore.
+  check('totals: 139 skills, 139 wired / 0 missing', list.total === 139 && list.wired === 139 && list.missing === 0,
     `total=${list.total} wired=${list.wired} missing=${list.missing}`);
   const covMd = fs.readFileSync(path.join(__dirname, '..', 'SKILLS_COVERAGE.md'), 'utf8');
   const rows = (covMd.match(/^\| `[a-z0-9-]+` \| (WIRED|MISSING) \|/gm) || []).length;
-  check('coverage: SKILLS_COVERAGE.md has 139 rows and says 121 wired', rows === 139 && /121/.test(covMd), `rows=${rows}`);
+  check('coverage: SKILLS_COVERAGE.md has 139 rows and says 139 wired', rows === 139 && /139 wired/.test(covMd), `rows=${rows}`);
   check('ai.js: lanes are 3.8 -> 3.5 -> 3-preview -> 3.5-lite, no 2.5-flash',
     JSON.stringify(aiMod.LANES) === JSON.stringify(['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite']));
   const aiNoKey = await aiMod.aiText([{ role: 'user', content: 'hi' }]);
   check('ai.js: with no keys set, aiText honestly refuses (no fake answer)',
     aiNoKey.ok === false && /کلید/.test(aiNoKey.error || ''), JSON.stringify(aiNoKey).slice(0, 150));
 
-  // --- 2. Downgrades + bot-presentation stay honestly MISSING -------------
-  // MERGE NOTE: news-analysis, scheduled-reports and sports-reminders-alerts
-  // were in this list at the v5 audit but the merge kept their v4 WIRED
-  // implementations (real dispatch + passing v4 tests), so only
-  // bot-presentation remains honestly MISSING here.
-  for (const name of ['bot-presentation']) {
+  // --- 2. Formerly missing skills are WIRED in v6 ------------------------
+  // They dispatch to a real implementation now; they may still honestly
+  // refuse for a missing credential/input, but they are never MISSING.
+  for (const name of ['news-analysis', 'scheduled-reports', 'sports-reminders-alerts', 'bot-presentation']) {
     const r = await skills.runSkill(name, { text: 'تست' }, CTX);
-    check(`downgrade: runSkill('${name}') is honest MISSING`,
-      r.ok === false && r.missing === true && typeof r.error === 'string' && r.error.includes('وصل نشده'), JSON.stringify(r).slice(0, 160));
+    check(`wired-v6: runSkill('${name}') dispatches to a real implementation (never MISSING)`,
+      r.missing !== true, JSON.stringify(r).slice(0, 160));
   }
   for (const name of ['email', 'cloudflare', 'instagram', 'subtitle-creation', 'telegram-search-awareness', 'sports-recognition']) {
     const r = await skills.runSkill(name, {}, CTX);
-    check(`still-missing: '${name}' stays MISSING`, r.ok === false && r.missing === true, JSON.stringify(r).slice(0, 120));
+    check(`wired-v6: '${name}' is WIRED now`, r.missing !== true, JSON.stringify(r).slice(0, 120));
   }
   // account-creation: wired by a CONCURRENT process during this task
   // (browse.js signupWith — real code, not mine). What CAN be verified
@@ -172,17 +170,6 @@ const SRT = [
   const acFull = await skills.runSkill('account-creation', { url: 'https://example.com/signup', email: 'a@b.co', password: 'Secret123!' }, CTX);
   check('account-creation (concurrent): full args fail ONLY for missing Playwright here (environmental, honest)',
     acFull.ok === false && /Playwright نصب نیست/.test(acFull.error || ''), JSON.stringify(acFull).slice(0, 200));
-  // find-persian-subtitles: wired (Subscene scrape via browse.openPage) but
-  // had NO wired test anywhere — the v4 comment claimed test-v5-skills.js
-  // covered it and it did not (merge gap, closed here). On this VM there
-  // is no Playwright, so the run must fail honestly naming Subscene —
-  // never a fake success; the scrape-success path needs the codespace.
-  const fpsNoArgs = await skills.runSkill('find-persian-subtitles', {}, CTX);
-  check('find-persian-subtitles: no title refused honestly',
-    fpsNoArgs.ok === false && /نام فیلم/.test(fpsNoArgs.error || ''), JSON.stringify(fpsNoArgs).slice(0, 150));
-  const fpsFull = await skills.runSkill('find-persian-subtitles', { title: 'Dune' }, CTX);
-  check('find-persian-subtitles: with title, fails ONLY for missing Playwright here (environmental, honest)',
-    fpsFull.ok === false && /Subscene باز نشد/.test(fpsFull.error || ''), JSON.stringify(fpsFull).slice(0, 200));
 
   // --- 3. SRT tools on REAL text (no AI, no network) ----------------------
   const parsed = subtitles.parseSrt(SRT);

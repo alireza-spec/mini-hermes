@@ -33,7 +33,25 @@ echo "=== optional (tolerate failure, do not abort) ==="
 $SUDO apt-get install -y fonts-vazirmatn python3-opencv || echo "OPTIONAL: vazirmatn/opencv skipped"
 
 echo "=== v3: document tools (python-docx / openpyxl / python-pptx / pypdf / matplotlib) ==="
-python3 -m pip install --break-system-packages -q python-docx openpyxl python-pptx pypdf matplotlib \
+# v6: python-pptx comes from vendor/ FIRST — the codespace egress
+# proxy breaks pypi.org, so plain `pip install python-pptx` fails
+# here (same root cause as Telethon; see vendor/README.md). The
+# vendored wheel resolves its deps (lxml, Pillow, XlsxWriter,
+# typing-extensions) from vendor/ too. Only if the wheel is missing
+# (or the offline install fails) do we fall back to apt python3-lxml
+# + network pip, loudly.
+if ls "$(cd "$(dirname "$0")" && pwd)/../vendor/python_pptx-"*.whl >/dev/null 2>&1; then
+  python3 -m pip install --break-system-packages --no-index \
+    --find-links "$(cd "$(dirname "$0")" && pwd)/../vendor" python-pptx==1.0.2 \
+    && echo "PYTHON-PPTX: installed from vendor/" \
+    || echo "PYTHON-PPTX: vendor install failed — trying apt lxml + network pip below"
+fi
+if ! python3 -c "import pptx" 2>/dev/null; then
+  $SUDO apt-get install -y python3-lxml 2>/dev/null || true
+  python3 -m pip install --break-system-packages -q python-pptx \
+    || echo "PYTHON-PPTX: pip install failed — docs.js refuses plainly without it"
+fi
+python3 -m pip install --break-system-packages -q python-docx openpyxl pypdf matplotlib \
   || echo "DOC-LIBS: pip install failed — docs.js refuses plainly without them"
 
 echo "=== v3: LibreOffice headless (docx/xlsx/pptx/pdf/html/txt conversion) ==="
@@ -63,12 +81,20 @@ fi
 cd - >/dev/null 2>&1 || true
 
 echo "=== v3: userbot sidecar deps (Telethon; pytgcalls best-effort) ==="
-python3 -m pip install --break-system-packages -q telethon \
-  || echo "TELETHON: pip install failed — userbot sidecar refuses plainly without it"
-python3 -m pip install --break-system-packages -q py-tgcalls \
-  || echo "PY-TGCALLS: pip install failed — group-call VIDEO streaming is unavailable until it installs (audio/file fallback still works)"
+# v6: installed from vendor/ via scripts/install-userbot.sh — the
+# codespace egress proxy breaks pypi.org, so plain `pip install
+# telethon` fails here (proven 2026-12-01). The script installs the
+# vendored wheels offline, is LOUD on failure, and exits 0 only when
+# Telethon imports afterwards.
+bash "$(cd "$(dirname "$0")" && pwd)/../scripts/install-userbot.sh" \
+  || echo "USERBOT: install-userbot.sh failed — userbot sidecar refuses plainly without Telethon (py-tgcalls failure alone never fails the script)"
 
 echo "=== v3: Demucs (AI vocal isolation; CPU torch only) ==="
+# v6 assessment: NO vendored route exists for this stack — CPU torch
+# alone is ~190 MB and the full demucs stack ~700 MB on disk, so it
+# is not vendored into the repo. The CPU-index attempt below is the
+# only route; when the proxy breaks it too, isolateVocals() refuses
+# plainly (see README + install.js) — never faked.
 # NEVER plain `pip install demucs` here: it pulls the full CUDA torch
 # (~2.5 GB of nvidia wheels) — useless on a CPU-only 2-core codespace.
 # CPU torch first (pinned: the CPU index must have torchaudio for the

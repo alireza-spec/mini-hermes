@@ -33,10 +33,17 @@
 //   exercised without a real Telegram login.
 // - RTMP ingest: the rtmps:// URL contains a secret stream key. It
 //   is NEVER logged or returned in full — only the masked form
-//   scheme://host/... (see maskRtmpUrl). ffmpeg pushes with
-//   `-c copy`, so the file must already be in a streamable codec;
-//   if the ingest server rejects the stream, startRtmpPush reports
-//   the exact ffmpeg stderr tail instead of pretending it worked.
+//   scheme://host/... (see maskRtmpUrl). RTMP needs NO userbot
+//   login — the key itself is the destination — and works in DM and
+//   in groups. ffmpeg maps video+audio explicitly (subtitle and
+//   data streams are dropped: FLV cannot carry them) and copies
+//   the streams only when they are already FLV-compatible (h264
+//   video, aac/mp3 audio); anything else is transcoded to
+//   h264+aac. If the ingest server rejects the stream,
+//   startRtmpPush reports the exact ffmpeg stderr tail instead of
+//   pretending it worked. The registry tracks real bytes pushed
+//   (parsed from ffmpeg progress lines) — a push is 'live' only
+//   while its ffmpeg process is actually running.
 // - Streaming works ONLY while the userbot is logged in AND the
 //   codespace is running. The userbot account must be a member of
 //   the group. Quality is bounded by the codespace's 2-core CPU and
@@ -105,6 +112,17 @@ class StreamController {
     this.videoCapable = opts.videoCapable !== false;
     this.lastError = '';
     this._mockState = { loggedIn: this.loggedIn, videoCapable: this.videoCapable, state: 'idle', position: 0 };
+  }
+
+  // v6: the controller is cached per chat (server.js streamControllerFor)
+  // but login state changes while the bot runs — a controller created
+  // before /userbot login would otherwise refuse forever with a stale
+  // loggedIn=false. The caller refreshes auth on every access.
+  refreshAuth(loggedIn, videoCapable) {
+    this.loggedIn = !!loggedIn;
+    this.videoCapable = !!videoCapable;
+    this._mockState.loggedIn = this.loggedIn;
+    this._mockState.videoCapable = this.videoCapable;
   }
 
   async _send(cmd) {
@@ -283,7 +301,8 @@ function streamRequestReply(opts = {}) {
   const what = url ? ` (${kind === 'rtmp' ? 'لینک استریم تلگرام' : `فایل ${kind}`})` : '';
   if (!loggedIn) {
     return 'یوزربات وارد نشده، پس پخش گروهی ممکن نیست.\n'
-      + 'اول با /userbot وارد شو: شماره تلفن حساب را می‌دهی، کد پیامکی را می‌دهی، اگر تایید دومرحله‌ای دارد پسوردش را می‌دهی — بعد لینک را دوباره بفرست تا پخش را شروع کنم.';
+      + 'اول با /userbot وارد شو: شماره تلفن حساب را می‌دهی، کد پیامکی را می‌دهی، اگر تایید دومرحله‌ای دارد پسوردش را می‌دهی — بعد لینک را دوباره بفرست تا پخش را شروع کنم.\n'
+      + 'راه بدون یوزربات: کلید پخش زنده‌ی تلگرام (rtmps) را هم بفرست تا همین فایل را به‌صورت پخش زنده بفرستم — برای آن ورود لازم نیست.';
   }
   if (!env.telethon) {
     return 'Telethon نصب نیست، پس یوزربات نمی‌تواند وارد تلگرام شود و پخش گروهی ممکن نیست.\n'
@@ -346,7 +365,10 @@ async function downloadDirectFile(url, outDir) {
     return { ok: false, error: `پوشه دانلود ساخته نشد: ${e.message}` };
   }
   return new Promise((resolve) => {
-    execFile('curl', ['-L', '--fail', '-A', BROWSER_UA, '--max-time', '1800', '-o', out, u],
+    // v6: -C - resumes a partial download instead of restarting it,
+    // --retry 2 retries transient drops. The 298 MB episode file is
+    // the normal case here; a cold restart on every drop never finishes.
+    execFile('curl', ['-L', '--fail', '-C', '-', '--retry', '2', '-A', BROWSER_UA, '--max-time', '1800', '-o', out, u],
       { timeout: 1800 * 1000 }, (err) => {
         if (err) {
           resolve({ ok: false, error: `دانلود نشد: ${err.message}` });
@@ -366,6 +388,132 @@ async function downloadDirectFile(url, outDir) {
   });
 }
 
+// --- RTMP push preparation (v6) -----------------------------------------
+// The v4.1 push used bare `ffmpeg -re -i <file> -c copy -f flv <url>`
+// with no -map: it happened to work for h264+aac files (ffmpeg
+// silently drops the subtitle track FLV cannot carry — proven
+// 2026-12-01 on the exact Rings of Power file: h264 + aac + subrip),
+// but any file with AC3/DTS audio or non-h264 video fails the FLV
+// mux outright with no usable fallback. So the push now probes the
+// file first and builds explicit args: video+audio only, copy when
+// FLV-compatible, transcode otherwise. The probe is ffprobe JSON;
+// buildRtmpArgs takes an injected probe so tests need no files.
+
+// probeMediaFile(file) -> Promise<{ ok, videoCodec, audioCodec,
+//   hasVideo, hasAudio, streams: [{index, codec_type, codec_name}] } |
+//   { ok: false, error }>
+function probeMediaFile(file) {
+  return new Promise((resolve) => {
+    execFile('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', file],
+      { timeout: 30000 }, (err, stdout) => {
+        if (err) return resolve({ ok: false, error: `ffprobe نشد: ${(err.message || '').slice(0, 200)}` });
+        try {
+          const j = JSON.parse(stdout || '{}');
+          const streams = (j.streams || []).map((s) => ({ index: s.index, codec_type: s.codec_type, codec_name: s.codec_name }));
+          const video = streams.find((s) => s.codec_type === 'video');
+          const audio = streams.find((s) => s.codec_type === 'audio');
+          resolve({
+            ok: true,
+            videoCodec: video ? video.codec_name : null,
+            audioCodec: audio ? audio.codec_name : null,
+            hasVideo: !!video,
+            hasAudio: !!audio,
+            streams,
+          });
+        } catch (e) {
+          resolve({ ok: false, error: `خروجی ffprobe خوانا نبود: ${e.message}` });
+        }
+      });
+  });
+}
+
+const FLV_VIDEO_OK = new Set(['h264']);
+const FLV_AUDIO_OK = new Set(['aac', 'mp3']);
+
+// buildRtmpArgs(file, probe) -> ffmpeg argv (without the output URL).
+// Explicit -map for video + audio only: subtitle/data tracks never
+// reach the FLV muxer. Copy per stream when FLV-compatible, else
+// transcode that stream to h264 / aac. A file with no audio maps
+// video only (the `-map 0:a:0?` optional mapping keeps it working).
+function buildRtmpArgs(file, probe) {
+  const args = ['-re', '-i', file];
+  // Unknown probe (ffprobe failed) falls back to mapping both streams
+  // and copying — the old behavior — never to dropping the audio.
+  const hasVideo = !probe || probe.hasVideo;
+  const hasAudio = !probe || probe.hasAudio;
+  if (hasVideo) args.push('-map', '0:v:0');
+  if (hasAudio) args.push('-map', '0:a:0?');
+  const videoCopy = !probe || (probe.hasVideo && FLV_VIDEO_OK.has(String(probe.videoCodec || '').toLowerCase()));
+  const audioCopy = !probe || !probe.hasAudio || FLV_AUDIO_OK.has(String(probe.audioCodec || '').toLowerCase());
+  if (hasVideo) {
+    if (videoCopy) args.push('-c:v', 'copy');
+    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
+  }
+  if (hasAudio) {
+    if (audioCopy) args.push('-c:a', 'copy');
+    else args.push('-c:a', 'aac', '-b:a', '128k');
+  }
+  args.push('-f', 'flv');
+  return args;
+}
+
+// --- Cross-message stream parts (v6) ------------------------------------
+// DIAGNOSED CAUSE #1 (2026-12-01): the user sends the media link and
+// the rtmps key as TWO messages. Each half alone was a dead end — the
+// media-only message fell through to the AI, and the rtmps-only
+// message answered "لینک فایل را نفرستادی" even though the file link
+// had arrived minutes earlier in the same chat, because nothing
+// remembered it. These pure helpers keep the other half per chat for
+// 30 minutes so the pair combines across messages. The store itself
+// (a Map) lives in server.js; nothing here holds chat state.
+// part: { mediaUrl?, rtmpUrl? }. Returns the completed pair
+// { mediaUrl, rtmpUrl } when both halves are present, else null.
+const STREAM_PART_TTL_MS = 30 * 60 * 1000;
+
+function rememberStreamPart(store, chatId, part) {
+  const now = Date.now();
+  const prev = store.get(chatId);
+  const merged = {
+    mediaUrl: part.mediaUrl || (prev && prev.mediaUrl) || null,
+    rtmpUrl: part.rtmpUrl || (prev && prev.rtmpUrl) || null,
+    at: now,
+  };
+  if (prev && now - prev.at > STREAM_PART_TTL_MS) {
+    // Stale halves are dropped, not combined with a fresh key.
+    merged.mediaUrl = part.mediaUrl || null;
+    merged.rtmpUrl = part.rtmpUrl || null;
+  }
+  store.set(chatId, merged);
+  if (merged.mediaUrl && merged.rtmpUrl) {
+    store.delete(chatId);
+    return { mediaUrl: merged.mediaUrl, rtmpUrl: merged.rtmpUrl };
+  }
+  return null;
+}
+
+function pendingStreamPart(store, chatId) {
+  const prev = store.get(chatId);
+  if (!prev) return null;
+  if (Date.now() - prev.at > STREAM_PART_TTL_MS) { store.delete(chatId); return null; }
+  return { mediaUrl: prev.mediaUrl, rtmpUrl: prev.rtmpUrl };
+}
+
+// rtmpStatusLine(push, ffmpegOk) -> one honest Persian line about the
+// RTMP path for the panel. It NEVER mentions the userbot: RTMP does
+// not need a login, and the old panel's "یوزربات وارد نشده" line made
+// the user read RTMP as broken even when a push could run.
+// push: the chat's rtmpPushes entry { id, title, startedAt } | null,
+//   or { id, state, startedAt } from rtmpStatus().
+function rtmpStatusLine(push, ffmpegOk) {
+  if (push) {
+    const mins = Math.max(0, Math.round((Date.now() - (push.startedAt || Date.now())) / 60000));
+    if (push.state === 'error') return `► پخش زنده (RTMP): خطا — ${push.error || 'پخش قطع شد.'}`;
+    return `► پخش زنده (RTMP): در حال پخش است (${mins} دقیقه) — برای توقف، دکمه‌ی توقف را بزن.`;
+  }
+  if (!ffmpegOk) return '► پخش زنده (RTMP): در دسترس نیست — ffmpeg نصب نیست.';
+  return '► پخش زنده (RTMP): آماده است — لینک فایل (mkv/mp4/webm) + کلید rtmps را بفرست؛ ورود یوزربات لازم نیست.';
+}
+
 // RTMP push registry: id -> { id, file, maskedRtmp, state, startedAt,
 //   stderr, error, child }. state: starting | live | ended | error.
 const rtmpPushes = new Map();
@@ -378,13 +526,21 @@ function _rtmpTail(entry) {
   return entry._scrub ? entry._scrub(tail) : tail;
 }
 
-// startRtmpPush(file, rtmpUrl, opts) -> Promise<{ ok: true, id, state, maskedRtmp } |
+// startRtmpPush(file, rtmpUrl, opts) -> Promise<{ ok: true, id, state, maskedRtmp, argsNote } |
 //                                              { ok: false, error, maskedRtmp }>
-// Spawns `ffmpeg -re -i <file> -c copy -f flv <rtmpUrl>` (no shell).
-// Waits a short settle window (opts.settleMs, default 800ms): if
-// ffmpeg dies inside it, the failure is reported with the exact
-// ffmpeg stderr tail (last 300 chars); if it is still running, the
-// push is live. In mock mode (STREAM_MOCK=1) no ffmpeg is spawned.
+// Probes the file (ffprobe), builds explicit ffmpeg args (video+audio
+// only, copy when FLV-compatible, transcode otherwise — see
+// buildRtmpArgs), then spawns ffmpeg with NO shell. Waits a settle
+// window (opts.settleMs, default 5000ms — the TLS handshake to an
+// rtmps ingest routinely takes longer than the old 800ms, and a push
+// declared 'live' before the handshake finished was a lie when the
+// handshake then failed): if ffmpeg dies inside it, the failure is
+// reported with the exact ffmpeg stderr tail (last 300 chars); if it
+// is still running, the push is live. ffmpeg progress lines
+// (frame=... size=... time=...) update entry.bytesPushed /
+// entry.pushedSec, so rtmpStatus reports real pushed bytes — a push
+// is never called live without a running process moving bytes.
+// In mock mode (STREAM_MOCK=1) no ffmpeg is spawned.
 // The full rtmpUrl never appears in the result — only maskedRtmp.
 async function startRtmpPush(file, rtmpUrl, opts = {}) {
   const masked = maskRtmpUrl(rtmpUrl);
@@ -405,7 +561,7 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     if (keyPart.length >= 8) out = out.split(keyPart).join('[key]');
     return out;
   };
-  const entry = { id, file, maskedRtmp: masked, state: 'starting', startedAt: Date.now(), stderr: '', error: '', child: null, _scrub: scrub };
+  const entry = { id, file, maskedRtmp: masked, state: 'starting', startedAt: Date.now(), stderr: '', error: '', child: null, bytesPushed: 0, pushedSec: 0, updatedAt: Date.now(), _scrub: scrub };
   rtmpPushes.set(id, entry);
 
   if (isMock()) {
@@ -413,13 +569,36 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     return { ok: true, id, state: 'live', maskedRtmp: masked };
   }
 
-  const child = spawn('ffmpeg', ['-re', '-i', file, '-c', 'copy', '-f', 'flv', String(rtmpUrl)],
-    { stdio: ['ignore', 'ignore', 'pipe'] });
+  // Probe first: unknown / unprobed files fall back to copy (the old
+  // behavior), never to a refusal — a failed probe must not block a
+  // push that would have worked.
+  let probe = null;
+  let argsNote = 'کپی (بدون تبدیل)';
+  try {
+    const p = await probeMediaFile(file);
+    if (p.ok) {
+      probe = p;
+      const videoCopy = p.hasVideo && FLV_VIDEO_OK.has(String(p.videoCodec || '').toLowerCase());
+      const audioCopy = !p.hasAudio || FLV_AUDIO_OK.has(String(p.audioCodec || '').toLowerCase());
+      if (videoCopy && audioCopy) argsNote = `کپی مستقیم (${p.videoCodec || '?'}/${p.audioCodec || 'بی‌صدا'})`;
+      else argsNote = `تبدیل به h264+aac (${p.videoCodec || '?'}/${p.audioCodec || 'بی‌صدا'})`;
+    }
+  } catch { /* keep probe null -> copy fallback */ }
+
+  const ffmpegArgs = [...buildRtmpArgs(file, probe), String(rtmpUrl)];
+  const child = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
   entry.child = child;
   child.stderr.on('data', (d) => {
     // Scrub on arrival: the stored tail never holds the key either.
-    entry.stderr += scrub(d.toString());
+    const line = scrub(d.toString());
+    entry.stderr += line;
     if (entry.stderr.length > 8192) entry.stderr = entry.stderr.slice(-8192);
+    // Progress lines: "frame=  207 ... size=     148KiB time=00:00:08.52 ..."
+    const sizeM = line.match(/size=\s*(\d+)KiB/);
+    const timeM = line.match(/time=(\d+):(\d+):([\d.]+)/);
+    if (sizeM) entry.bytesPushed = parseInt(sizeM[1], 10) * 1024;
+    if (timeM) entry.pushedSec = parseInt(timeM[1], 10) * 3600 + parseInt(timeM[2], 10) * 60 + parseFloat(timeM[3]);
+    if (sizeM || timeM) entry.updatedAt = Date.now();
   });
   // Persistent close handler: a push that dies after going live
   // becomes 'error' with the ffmpeg stderr tail (unless it was
@@ -439,7 +618,7 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     entry.error = `ffmpeg اجرا نشد: ${err.message}`;
   });
 
-  const settleMs = typeof opts.settleMs === 'number' ? opts.settleMs : 800;
+  const settleMs = typeof opts.settleMs === 'number' ? opts.settleMs : 5000;
   const outcome = await new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ settled: true }), settleMs);
     child.once('close', (code) => { clearTimeout(timer); resolve({ settled: false, code }); });
@@ -460,7 +639,7 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     return { ok: false, error: entry.error, maskedRtmp: masked };
   }
   entry.state = 'live';
-  return { ok: true, id, state: 'live', maskedRtmp: masked };
+  return { ok: true, id, state: 'live', maskedRtmp: masked, argsNote };
 }
 
 // stopRtmpPush(id) -> { ok, state } — SIGTERM, then SIGKILL after 3s
@@ -483,12 +662,14 @@ function stopRtmpPush(id) {
   return { ok: true, id, state: 'ended' };
 }
 
-// rtmpStatus(id) -> { ok: true, id, state, startedAt, maskedRtmp [, error] } |
-//                   { ok: false, error }
+// rtmpStatus(id) -> { ok: true, id, state, startedAt, maskedRtmp,
+//   bytesPushed, pushedSec [, error] } | { ok: false, error }
+// bytesPushed/pushedSec come from real ffmpeg progress lines (0
+// until the first progress line arrives, or in mock mode).
 function rtmpStatus(id) {
   const entry = rtmpPushes.get(id);
   if (!entry) return { ok: false, error: `پخش فعالی با این شناسه نیست: ${id}` };
-  const out = { ok: true, id, state: entry.state, startedAt: entry.startedAt, maskedRtmp: entry.maskedRtmp };
+  const out = { ok: true, id, state: entry.state, startedAt: entry.startedAt, maskedRtmp: entry.maskedRtmp, bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0 };
   if (entry.state === 'error' && entry.error) out.error = entry.error;
   return out;
 }
@@ -616,4 +797,4 @@ function startStreamDaemon(opts = {}) {
   };
 }
 
-module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS };
+module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS, probeMediaFile, buildRtmpArgs, rememberStreamPart, pendingStreamPart, rtmpStatusLine, STREAM_PART_TTL_MS };

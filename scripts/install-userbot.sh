@@ -4,7 +4,7 @@
 # only runs at container creation, so a running box never got Telethon /
 # py-tgcalls — this script is the manual equivalent for a live box.
 #
-#   bash scripts/install-userbot.sh [all|telethon|pytgcalls]
+#   bash scripts/install-userbot.sh [--dry-run]
 #
 # Installs:
 #   telethon   (REQUIRED — login + all MTProto actions)
@@ -14,30 +14,26 @@
 # Verifies:
 #   telethon / py-tgcalls imports, ffmpeg on PATH.
 #
-# v6 fixes (the user's phone test: "Command failed" after a few minutes,
-# Telethon + py-tgcalls both still missing):
-#   1. The old script sent ALL pip output to /dev/null, so the real
-#      failure was invisible — the bot could only repeat the generic
-#      "Command failed: bash ...". Every pip run now logs to
-#      $USERBOT_INSTALL_LOG (default /tmp/mini-hermes-userbot-install.log)
-#      and the script prints the failing command + the log tail.
-#   2. The old script ran both installs in ONE bash process under the
-#      bot's 300 s execFile timeout; the slow py-tgcalls step (a ~50 MB
-#      native wheel + 14 deps, ~30-60 s on a fast link, minutes on a
-#      slow one) could get the whole run killed AFTER telethon had
-#      already installed — and the kill reported total failure. Steps
-#      are now separate modes (telethon / pytgcalls) so the bot runs
-#      them as two calls with their own timeouts; a py-tgcalls timeout
-#      can never take the telethon result down with it.
-#   3. Each pip install is retried once (transient network), and the
-#      Debian externally-managed-environment case is tried FIRST with
-#      the explicit --break-system-packages flag (more reliable than
-#      the PIP_BREAK_SYSTEM_PACKAGES env var on old pip).
+# DIAGNOSIS (v6 — why the old script failed, 2026-12-01):
+#   The codespace egress proxy breaks pypi.org (ReadTimeoutError /
+#   SSLEOFError — the same failure that blocked python-pptx in the v5
+#   box session). The old script ran plain `pip install telethon` from
+#   that broken index, so pip failed every time — and the failure was
+#   INVISIBLE because every pip call was silenced (`--quiet`,
+#   `2>/dev/null`). The script then exited 1 (Telethon still missing),
+#   which the bot surfaced as `Command failed: bash
+#   /workspaces/mini-hermes/scripts/install-userbot.sh`.
+#   The fix: install from VENDORED wheels in vendor/ (downloaded on a
+#   machine where PyPI works; see vendor/README.md) with
+#   `pip install --no-index --find-links vendor/` — no network at all
+#   for these packages. Network pip is only a fallback when a wheel is
+#   missing, and NOTHING is silenced any more: a failing step prints
+#   the exact pip error.
 #
-# Idempotent: safe to run again. Exit codes: 0 = Telethon importable
-# (py-tgcalls may still be missing — best-effort); 2 = Telethon missing
-# after install; 1 = usage error. py-tgcalls failure never fails the
-# script on its own.
+# Idempotent: safe to run again. Exits 0 only when Telethon is
+# importable afterwards, 1 otherwise. py-tgcalls failure never fails
+# the script on its own. --dry-run prints the plan (wheels found,
+# exact commands) without installing anything.
 set -u
 
 # This VM sets PYTHONNOUSERSITE=1, which hides ~/.local site-packages
@@ -47,131 +43,122 @@ set -u
 # variable, so this is a no-op there.
 export PYTHONNOUSERSITE=0
 
-LOG="${USERBOT_INSTALL_LOG:-/tmp/mini-hermes-userbot-install.log}"
-MODE="${1:-all}"
-case "$MODE" in
-  all|telethon|pytgcalls) ;;
-  *) echo "usage: bash scripts/install-userbot.sh [all|telethon|pytgcalls]" >&2; exit 1 ;;
-esac
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Tests override the wheel source: INSTALL_USERBOT_VENDOR_DIR.
+VENDOR_DIR="${INSTALL_USERBOT_VENDOR_DIR:-$ROOT/vendor}"
 
-: > "$LOG" 2>/dev/null || LOG="/tmp/mini-hermes-userbot-install.$$.log"
-log() { echo "$*" | tee -a "$LOG"; }
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then DRY_RUN=1; fi
 
-echo "=== userbot install (mode: $MODE; log: $LOG) ===" | tee -a "$LOG"
+echo "=== userbot install (Telethon + py-tgcalls) ==="
+echo "repo: $ROOT"
+echo "vendor dir: $VENDOR_DIR"
+
+vendor_has() {
+  # $1 = wheel glob, e.g. "telethon-*.whl". True when >=1 file matches.
+  ls "$VENDOR_DIR"/$1 >/dev/null 2>&1
+}
+
+echo "--- vendor wheels ---"
+for w in "telethon-*.whl" "py_tgcalls-*.whl" "ntgcalls-*.whl" "rsa-*.whl" "pyaes-*.whl"; do
+  if vendor_has "$w"; then echo "  ok - $w ($(ls "$VENDOR_DIR"/$w | head -1 | xargs basename))";
+  else echo "  MISSING - $w"; fi
+done
 
 # Resolve a pip that works: prefer `python3 -m pip`; fall back to pip3.
-PIP=()
+PIP_OK=0
+PIP_CMD="python3 -m pip"
 if python3 -m pip --version >/dev/null 2>&1; then
-  PIP=(python3 -m pip)
+  PIP_OK=1
 elif command -v pip3 >/dev/null 2>&1; then
-  PIP=(pip3)
+  PIP_CMD="pip3"
+  PIP_OK=0
 else
-  log "pip: MISSING (no python3 -m pip and no pip3) — cannot install anything"
-  echo "FAILED: pip is missing — no python3 -m pip and no pip3 (see $LOG)"
-  exit 2
+  echo "pip: MISSING (no python3 -m pip and no pip3) — cannot install anything"
 fi
 
+if [ "$DRY_RUN" = 1 ]; then
+  echo "--- DRY-RUN: no install, only the plan ---"
+  echo "would run (vendor route):"
+  echo "  $PIP_CMD install --user --break-system-packages --no-index --find-links \"$VENDOR_DIR\" telethon==1.45.0"
+  echo "  $PIP_CMD install --user --break-system-packages --no-index --find-links \"$VENDOR_DIR\" py-tgcalls==2.3.3"
+  echo "would run (network fallback, only if a wheel above is MISSING):"
+  echo "  PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=3 $PIP_CMD install --user --break-system-packages telethon==1.45.0 py-tgcalls==2.3.3"
+  echo "would verify: python3 -c \"import telethon\" ; python3 -c \"import pytgcalls\" ; command -v ffmpeg"
+  if vendor_has "telethon-*.whl" && vendor_has "py_tgcalls-*.whl"; then
+    echo "DRY-RUN: plan is complete (vendor wheels present)"
+    exit 0
+  fi
+  echo "DRY-RUN: plan is INCOMPLETE — vendor wheels missing, network fallback would be needed"
+  exit 1
+fi
+
+# Install ONE package spec. Vendor wheels first (no network); if the
+# wheel is absent, fall back to network pip. Output is LOUD on purpose:
+# a failing step must print the exact pip error (v6 fix — the old
+# script silenced it and the bot could only report "Command failed").
+# $1 = package spec (e.g. telethon==1.45.0); $2 = wheel glob for it.
 pip_install() {
-  # $1 = package spec. Tries, in order, with the full output logged:
-  #   1. --break-system-packages (Debian/Ubuntu PEP 668, explicit flag)
-  #   2. plain --user (venv / non-Debian)
-  #   3. PIP_BREAK_SYSTEM_PACKAGES=1 (old-pip fallback)
-  # Each variant is attempted twice (transient network). Returns 0 on
-  # the first success; on total failure the log holds the last output.
-  local spec="$1"
-  local attempt variant
-  for attempt in 1 2; do
-    for variant in break plain envvar; do
-      echo "+ ${PIP[*]} install --user [$variant] $spec (attempt $attempt)" >> "$LOG"
-      if [ "$variant" = break ]; then
-        "${PIP[@]}" install --user --break-system-packages "$spec" >>"$LOG" 2>&1 && return 0
-      elif [ "$variant" = plain ]; then
-        "${PIP[@]}" install --user "$spec" >>"$LOG" 2>&1 && return 0
-      else
-        PIP_BREAK_SYSTEM_PACKAGES=1 "${PIP[@]}" install --user "$spec" >>"$LOG" 2>&1 && return 0
-      fi
-      # A full disk cannot be retried away — fail fast and say so
-      # plainly instead of burning minutes on doomed attempts.
-      if tail -5 "$LOG" | grep -q "No space left on device"; then
-        log "DISK FULL: pip cannot write (No space left on device) — free disk space and re-run; not retrying."
-        return 1
-      fi
-    done
-    sleep 2
-  done
+  local spec="$1" glob="$2"
+  if vendor_has "$glob"; then
+    echo "installing $spec from vendor/ (offline, --no-index)..."
+    # shellcheck disable=SC2086
+    $PIP_CMD install --user --break-system-packages --no-index --find-links "$VENDOR_DIR" "$spec"
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then echo "$spec: installed from vendor/"; return 0; fi
+    echo "$spec: VENDOR INSTALL FAILED (exit $rc) — pip error is printed above; trying network pip as a fallback..."
+  else
+    echo "$spec: no vendor wheel ($glob) — trying network pip..."
+  fi
+  echo "installing $spec from PyPI (network fallback; the codespace proxy often breaks this)..."
+  # shellcheck disable=SC2086
+  PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=3 $PIP_CMD install --user --break-system-packages "$spec"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then echo "$spec: installed from PyPI"; return 0; fi
+  echo "$spec: NETWORK INSTALL FAILED TOO (exit $rc) — pip error is printed above"
   return 1
 }
 
-install_telethon() {
-  log "--- telethon (required) ---"
-  if python3 -c "import telethon" 2>/dev/null; then
-    log "telethon: already installed"
-    return 0
-  fi
-  if pip_install "telethon==1.45.0"; then
-    log "telethon: installed"
-    return 0
-  fi
-  log "telethon: INSTALL FAILED — last pip output:"
-  tail -5 "$LOG"
-  return 1
+py_import_ok() {
+  # $1 = module name. Loud on failure: prints the import error.
+  python3 -c "import $1" 2>&1
 }
 
-install_pytgcalls() {
-  log "--- py-tgcalls (best-effort; group-call video only) ---"
-  if python3 -c "import pytgcalls" 2>/dev/null; then
-    log "pytgcalls: already installed"
-    return 0
-  fi
-  if pip_install "py-tgcalls>=2.1"; then
-    log "pytgcalls: installed"
-    return 0
-  fi
-  log "pytgcalls: INSTALL FAILED (best-effort) — group-call VIDEO will be unavailable; audio/file delivery still works. Last pip output:"
-  tail -5 "$LOG"
-  return 1
-}
-
-TELETHON_FAILED=0
-case "$MODE" in
-  all)
-    install_telethon || TELETHON_FAILED=1
-    install_pytgcalls || true
-    ;;
-  telethon)
-    install_telethon || TELETHON_FAILED=1
-    ;;
-  pytgcalls)
-    install_pytgcalls || true
-    ;;
-esac
-
-log "=== verify ==="
-if python3 -c "import telethon" 2>/dev/null; then
-  python3 -c "import telethon; print('telethon:', telethon.__version__)" | tee -a "$LOG"
+echo "--- telethon (required) ---"
+if py_import_ok telethon >/dev/null 2>&1; then
+  echo "telethon: already installed"
 else
-  log "telethon: MISSING"
+  if pip_install "telethon==1.45.0" "telethon-*.whl"; then
+    echo "telethon: installed"
+  else
+    echo "telethon: INSTALL FAILED — see the pip error above (usually the codespace proxy blocking pypi.org; vendor/ wheels are the fix — check they are present)"
+  fi
 fi
-if python3 -c "import pytgcalls" 2>/dev/null; then
-  log "pytgcalls: ok"
-else
-  log "pytgcalls: MISSING"
-fi
-command -v ffmpeg >/dev/null 2>&1 && log "ffmpeg: ok ($(command -v ffmpeg))" || log "ffmpeg: MISSING"
-log "=== DONE (log: $LOG) ==="
 
-if python3 -c "import telethon" 2>/dev/null; then
-  log "Userbot login is ready: run /userbot in the bot chat to log in."
-  exit 0
+echo "--- py-tgcalls (best-effort; group-call video only) ---"
+if py_import_ok pytgcalls >/dev/null 2>&1; then
+  echo "pytgcalls: already installed"
+else
+  if pip_install "py-tgcalls==2.3.3" "py_tgcalls-*.whl"; then
+    echo "pytgcalls: installed"
+  else
+    echo "pytgcalls: INSTALL FAILED (best-effort) — group-call VIDEO will be unavailable; audio/file delivery still works"
+  fi
 fi
-# v6.1 (review catch): in pytgcalls-only mode, success means pytgcalls
-# is importable — exiting 2 for a missing telethon misreported the step
-# that was actually asked for.
-if [ "$MODE" = pytgcalls ] && python3 -c "import pytgcalls" 2>/dev/null; then
-  log "pytgcalls is ready (telethon was not asked for in this mode)."
+
+echo "=== verify ==="
+# LOUD verify: the version lines (or the import error) are printed.
+python3 -c "import telethon; print('telethon:', telethon.__version__)" 2>&1 \
+  || echo "telethon: MISSING"
+python3 -c "import pytgcalls; print('pytgcalls:', pytgcalls.__version__)" 2>&1 \
+  || echo "pytgcalls: MISSING"
+command -v ffmpeg >/dev/null 2>&1 && echo "ffmpeg: ok ($(command -v ffmpeg))" || echo "ffmpeg: MISSING"
+echo "=== DONE ==="
+
+if py_import_ok telethon >/dev/null 2>&1; then
+  echo "Userbot login is ready: run /userbot in the bot chat to log in."
   exit 0
+else
+  echo "Userbot is NOT ready: Telethon is missing. The pip error above is the cause — if it is a proxy/pypi error, make sure vendor/ wheels are present and re-run this script."
+  exit 1
 fi
-log "Userbot is NOT ready: Telethon is missing (step failed: telethon; see $LOG)."
-echo "FAILED: telethon install failed — see $LOG (last lines):"
-tail -5 "$LOG"
-exit 2

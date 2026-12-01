@@ -102,12 +102,14 @@ function shiftSrt(text, offsetMs) {
 }
 
 // Quality audit: overlaps, empty/short cues, overlong lines (>42 chars),
-// reading speed (>20 chars/sec), bad numbering. Pure checks, no AI.
+// reading speed (>20 chars/sec), bad numbering, exact duplicate cues.
+// Pure checks, no AI.
 function auditSrt(text) {
   const p = parseSrt(text);
   if (!p.ok) return { ...p, issues: [] };
   const issues = [];
   const cues = p.cues;
+  let prevText = '';
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i];
     const durSec = (c.end - c.start) / 1000;
@@ -120,8 +122,126 @@ function auditSrt(text) {
     const cps = plain.replace(/\s/g, '').length / durSec;
     if (cps > 20) issues.push({ cue: c.index, kind: 'too-fast', detail: `سرعت خواندن ${cps.toFixed(1)} حرف/ثانیه — خیلی تند است.` });
     if (i > 0 && c.start < cues[i - 1].end) issues.push({ cue: c.index, kind: 'overlap', detail: `با کیوی ${cues[i - 1].index} هم‌پوشانی دارد.` });
+    // v6: exact duplicate of the previous cue (same text, back to back).
+    // The v5 audit never saw these — the user's 595-defect file was
+    // mostly duplicates and the fixer left every one of them.
+    if (plain && plain === prevText) issues.push({ cue: c.index, kind: 'duplicate', detail: 'متن کیوی قبل تکرار شده.' });
+    prevText = plain;
   }
   return { ok: true, cues: cues.length, issues, issueCount: issues.length };
+}
+
+// Split over-long lines (>42 chars) at word boundaries; a single word
+// longer than the limit is hard-split at the limit. ZWNJ (\u200c) is
+// not whitespace, so Persian words are never broken at a ZWNJ.
+function splitLongSrtLines(text, maxLen = 42) {
+  const max = Number(maxLen) > 0 ? Math.floor(Number(maxLen)) : 42;
+  return String(text || '').split('\n').map((line) => {
+    if (line.length <= max) return line;
+    const words = line.split(/\s+/).filter(Boolean);
+    const out = [];
+    let cur = '';
+    for (const w of words) {
+      if (w.length > max) {
+        if (cur) { out.push(cur); cur = ''; }
+        for (let i = 0; i < w.length; i += max) out.push(w.slice(i, i + max));
+        continue;
+      }
+      const next = cur ? `${cur} ${w}` : w;
+      if (next.length > max) { out.push(cur); cur = w; }
+      else cur = next;
+    }
+    if (cur) out.push(cur);
+    return out.join('\n');
+  }).join('\n');
+}
+
+// Deterministic auto-fix (no AI): drops exact duplicate cues, splits
+// over-long lines at word boundaries, repairs end<=start and overlaps,
+// renumbers. Returns { ok, cues, out, changedBlocks, removed, split }.
+// changedBlocks counts cues actually touched (dropped + text/timing
+// changed) — renumber-only shifts do NOT count, so the caption never
+// claims more work than the fixer did.
+// NOT repaired — unsafe to guess, said plainly in the caption:
+//   * display longer than 7 s ('long'): shortening it would cut text
+//   * reading speed over 20 chars/s ('too-fast'): needs shorter text
+//     or a longer display, never a blind time stretch (desyncs audio)
+//   * too-short cues ('short'): needs human re-timing
+//   * untranslated text: needs translation, not a mechanical fix
+function fixSrt(text) {
+  const p = parseSrt(text);
+  if (!p.ok) return { ...p, changedBlocks: 0, removed: 0, split: 0 };
+  const fixed = [];
+  let prevEnd = -1;
+  let prevText = '';
+  let changedBlocks = 0;
+  let removed = 0;
+  let split = 0;
+  for (const c of p.cues) {
+    const plain = c.text.replace(/<[^>]+>/g, '');
+    if (plain && plain === prevText) { removed++; changedBlocks++; continue; }
+    let start = c.start;
+    let end = c.end;
+    let touched = false;
+    if (end <= start) { end = start + 1000; touched = true; }
+    if (start < prevEnd) { start = prevEnd + 40; touched = true; }
+    if (end <= start) { end = start + 1000; touched = true; }
+    let outText = c.text;
+    const splitText = splitLongSrtLines(c.text);
+    if (splitText !== c.text) { outText = splitText; split++; touched = true; }
+    if (touched) changedBlocks++;
+    fixed.push({ start, end, text: outText });
+    prevEnd = end;
+    prevText = plain;
+  }
+  return { ok: true, cues: fixed.length, out: formatSrt(fixed), changedBlocks, removed, split };
+}
+
+// Honest caption for an SRT fix — the v6 anti-lie rule in code.
+// NEVER says "اصلاح شد" unless changedBlocks > 0. A 0-change fix says
+// plainly that nothing changed and names the remaining defect kinds
+// with what would actually fix each one. A clean file says it is clean.
+// Defects arrive from either audit (server.js Persian kinds or
+// subtitles.js English kinds); both vocabularies are labelled here.
+const SRT_KIND_LABEL = {
+  'شماره‌گذاری': 'شماره‌گذاری', 'زمان': 'زمان', 'همپوشانی': 'همپوشانی',
+  'خط طولانی': 'خط طولانی', 'سرعت': 'سرعت خواندن', 'ترجمه‌نشده': 'ترجمه‌نشده',
+  'تکراری': 'بلوک تکراری',
+  duplicate: 'بلوک تکراری', 'line-too-long': 'خط طولانی', overlap: 'همپوشانی',
+  short: 'خیلی کوتاه', long: 'خیلی طولانی', 'too-fast': 'سرعت خواندن',
+};
+const SRT_KIND_FIX = {
+  'ترجمه‌نشده': 'این بلوک‌ها انگلیسی‌اند؛ ترجمه‌شان کار اصلاح خودکار نیست — باید ترجمه شوند.',
+  'زمان': 'مدت نمایش بیشتر از ۷ ثانیه است؛ کوتاه‌کردنش متن را ناخوانا می‌کند — باید دستی تقسیم یا زمان‌بندی شود.',
+  'سرعت': 'سرعت خواندن خیلی تند است؛ باید متن کوتاه‌تر شود یا زمان نمایش بیشتر شود.',
+  'too-fast': 'سرعت خواندن خیلی تند است؛ باید متن کوتاه‌تر شود یا زمان نمایش بیشتر شود.',
+  long: 'مدت نمایش بیشتر از ۷ ثانیه است؛ کوتاه‌کردنش متن را ناخوانا می‌کند — باید دستی تقسیم یا زمان‌بندی شود.',
+  short: 'مدت نمایش خیلی کوتاه است؛ زمان‌بندی دستی می‌خواهد.',
+};
+const SRT_KIND_FIX_FALLBACK = 'این نوع ایراد به‌صورت خودکار قابل اصلاح نیست.';
+function buildSrtFixCaption({ blocks, beforeDefects, afterDefects, changedBlocks, verified }) {
+  const beforeCount = (beforeDefects || []).length;
+  const afterCount = (afterDefects || []).length;
+  if (beforeCount === 0) {
+    return { fixed: false, changedBlocks: 0, text: `زیرنویس سالم است؛ در ${blocks} بلوک ایرادی پیدا نشد.` };
+  }
+  if (!changedBlocks) {
+    const byKind = new Map();
+    for (const d of (afterDefects || [])) {
+      const k = d.kind || 'نامشخص';
+      byKind.set(k, (byKind.get(k) || 0) + 1);
+    }
+    const lines = [
+      'هیچ بلوکی عوض نشد.',
+      `${blocks} بلوک، ${beforeCount} ایراد بود و هر ${afterCount} ایراد ماند — این‌ها را به‌صورت خودکار درست نمی‌کنم:`,
+    ];
+    for (const [kind, n] of byKind) {
+      lines.push(`• ${SRT_KIND_LABEL[kind] || kind} — ${n} بلوک: ${SRT_KIND_FIX[kind] || SRT_KIND_FIX_FALLBACK}`);
+    }
+    return { fixed: false, changedBlocks: 0, text: lines.join('\n') };
+  }
+  const size = verified ? ` (${verified.lines} خط، ${verified.bytes} بایت)` : '';
+  return { fixed: true, changedBlocks, text: `زیرنویس اصلاح شد: ${blocks} بلوک، ${beforeCount} ایراد بود، ${afterCount} ایراد ماند، ${changedBlocks} بلوک عوض شد${size}.` };
 }
 
 // First speech onset via ffmpeg silencedetect: returns the second at
@@ -158,140 +278,64 @@ async function syncSubtitle(file, srtText) {
   return { ok: true, offsetSec, firstSpeechSec: det.firstSpeechSec, firstCueSec, cues: shifted.cues, out: shifted.out, note: 'همگام‌سازی درشت است (شروع گفتار در برابر اولین کیو)؛ همگام‌سازی دقیق کلمه‌به‌کلمه به Whisper نیاز دارد.' };
 }
 
-// Detailed 7-kind audit — the SAME kinds, thresholds and Persian labels
-// as the bot's SRT display audit (server.js auditSrt), so the defect
-// count the user sees and the count the corrector works from always
-// agree. Kinds: شماره‌گذاری، زمان، همپوشانی، خط طولانی (>۴۲ حرف)،
-// سرعت (>۲۰ حرف/ثانیه)، ترجمه‌نشده، تکراری.
-function auditSrtDetailed(text) {
-  const p = parseSrt(text);
-  if (!p.ok) return { ...p, defects: [], defectCount: 0 };
-  const defects = [];
-  const cues = p.cues;
-  let prevEnd = -1;
-  let prevText = '';
-  cues.forEach((c, i) => {
-    const n = i + 1;
-    if (c.index !== n) defects.push({ block: n, kind: 'شماره‌گذاری', detail: `شماره‌ی بلوک ${c.index} است، باید ${n} باشد` });
-    const start = c.start;
-    const end = c.end;
-    if (end <= start) defects.push({ block: n, kind: 'زمان', detail: 'زمان پایان قبل از شروع است' });
-    else if (end - start > 7000) defects.push({ block: n, kind: 'زمان', detail: `طول نمایش ${((end - start) / 1000).toFixed(1)} ثانیه است (بیشتر از ۷ ثانیه)` });
-    if (prevEnd >= 0 && start < prevEnd) defects.push({ block: n, kind: 'همپوشانی', detail: `شروع بلوک قبل از پایان بلوک قبل است` });
-    for (const line of c.text.split('\n')) {
-      if (line.length > 42) defects.push({ block: n, kind: 'خط طولانی', detail: `خط ${line.length} حرف است (بیشتر از ۴۲)` });
+// --- Subtitle CREATION (v6) ------------------------------------------------
+// Build a real SRT from timed segments or from a plain transcript.
+// No transcription engine is involved: the text (or its timings) must
+// come from the user. Every build is validated by parseSrt + auditSrt
+// before it is returned, so a bad build is refused, never served.
+// Segments: [{ startMs|start, endMs|end, text }] — start/end in ms
+// (or "mm:ss.mmm" / seconds as numbers). Transcript: plain text split
+// into cues of ~wordsPerCue words, each cue secondsPerCue long, back
+// to back from 0. Whisper is NOT installed: an audio file alone cannot
+// be transcribed here — that is refused honestly, with the exact reason.
+function buildSrtFromSegments(segments) {
+  const list = Array.isArray(segments) ? segments : [];
+  if (!list.length) return { ok: false, error: 'بخش‌های زیرنویس را بده (آرایه‌ای از {startMs, endMs, text}).' };
+  const cues = [];
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i] || {};
+    // startMs/endMs are milliseconds; start/end are seconds (number)
+    // or an "HH:MM:SS,mmm" timestamp (string).
+    const toMs = (v, isMsField) => {
+      if (typeof v === 'number' && Number.isFinite(v)) return Math.round(isMsField ? v : v * 1000);
+      if (typeof v === 'string') { const p = parseTime(v); return p === null ? null : p; }
+      return null;
+    };
+    const start = toMs(s.startMs !== undefined ? s.startMs : s.start, s.startMs !== undefined);
+    const end = toMs(s.endMs !== undefined ? s.endMs : s.end, s.endMs !== undefined);
+    const text = String(s.text || '').trim();
+    if (start === null || end === null || end <= start || !text) {
+      return { ok: false, error: `بخش ${i + 1} درست نیست — زمان شروع/پایان و متن لازم است (پایان باید بعد از شروع باشد).` };
     }
-    const cps = c.text.replace(/\s/g, '').length / Math.max((end - start) / 1000, 0.1);
-    if (cps > 20) defects.push({ block: n, kind: 'سرعت', detail: `سرعت خواندن ${cps.toFixed(0)} حرف در ثانیه است (بیشتر از ۲۰)` });
-    if (/[A-Za-z]{4,}/.test(c.text) && (c.text.match(/[A-Za-z]/g) || []).length > c.text.length * 0.5) {
-      defects.push({ block: n, kind: 'ترجمه‌نشده', detail: 'این بلوک بیشتر انگلیسی است' });
-    }
-    if (c.text === prevText && c.text) defects.push({ block: n, kind: 'تکراری', detail: 'متن بلوک قبل تکرار شده' });
-    prevEnd = Math.max(prevEnd, end);
-    prevText = c.text;
-  });
-  return { ok: true, cues: cues.length, defects, defectCount: defects.length };
-}
-
-const SRT_MAX_LINE = 42;
-const SRT_MAX_CPS = 20;
-const SRT_MAX_DUR_MS = 7000;
-
-// Wrap one line to <= maxLen chars, word-aware (splits on spaces;
-// a single word longer than maxLen is hard-split). Lines that already
-// fit are returned untouched.
-function wrapSrtLine(line, maxLen) {
-  if (line.length <= maxLen) return [line];
-  const words = line.split(/\s+/).filter(Boolean);
-  const out = [];
-  let cur = '';
-  for (const w of words) {
-    if (w.length > maxLen) {
-      if (cur) { out.push(cur); cur = ''; }
-      for (let i = 0; i < w.length; i += maxLen) out.push(w.slice(i, i + maxLen));
-      continue;
-    }
-    const next = cur ? cur + ' ' + w : w;
-    if (next.length > maxLen) { out.push(cur); cur = w; }
-    else cur = next;
+    cues.push({ index: i + 1, start, end, text });
   }
-  if (cur) out.push(cur);
-  return out.length ? out : [line];
+  cues.sort((a, b) => a.start - b.start);
+  const out = formatSrt(cues);
+  const check = parseSrt(out);
+  if (!check.ok || check.cues.length !== cues.length) return { ok: false, error: 'زیرنویس ساخته‌شده اعتبارسنجی نشد؛ چیزی تحویل داده نشد.' };
+  return { ok: true, cues: cues.length, out, audit: auditSrt(out) };
 }
 
-function reflowSrtText(text) {
-  const lines = [];
-  for (const line of String(text).split('\n')) lines.push(...wrapSrtLine(line, SRT_MAX_LINE));
-  return lines.join('\n');
-}
-
-// Deterministic SRT repair — fixes what can be fixed WITHOUT AI:
-//   * drops a cue whose text repeats the previous cue (تکراری)
-//   * reflows lines longer than 42 chars (خط طولانی)
-//   * fixes numbering (renumbered on output), bad timing, overlaps,
-//     >7 s display (capped at 7 s) and too-fast reading (extends the
-//     end time within the 7 s cap and the next cue's start)
-//   * does NOT translate mostly-English cues (ترجمه‌نشده) — those stay
-//     as remaining defects and are reported honestly.
-// Returns { ok, out, cues, changedBlocks, droppedBlocks, before, after,
-// fixedByKind }. changedBlocks counts cues whose text or timing actually
-// changed plus dropped cues — tracked during repair, never inferred
-// from a raw positional diff (a dropped block shifts every later block,
-// which would fake a huge changed count).
-function correctSrt(text) {
-  const p = parseSrt(text);
-  if (!p.ok) return p;
-  const before = auditSrtDetailed(text);
-  const cues = p.cues;
-  // Pass 1: drop duplicates + reflow long lines.
-  const kept = [];
-  let droppedBlocks = 0;
-  let prevText = '';
-  for (const c of cues) {
-    if (c.text && c.text === prevText) { droppedBlocks++; continue; }
-    const newText = reflowSrtText(c.text);
-    kept.push({ ...c, text: newText, textChanged: newText !== c.text });
-    prevText = c.text;
+function buildSrtFromTranscript(text, opts = {}) {
+  const src = String(text || '').trim();
+  if (!src) return { ok: false, error: 'متن زیرنویس را بده تا از رویش SRT بسازم.' };
+  const wordsPerCue = Math.max(1, Math.min(20, Number(opts.wordsPerCue) || 8));
+  const secondsPerCue = Math.max(1, Math.min(10, Number(opts.secondsPerCue) || 3));
+  const sentences = src.split(/(?<=[.!؟?。])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const chunks = [];
+  for (const sent of sentences) {
+    const words = sent.split(/\s+/);
+    for (let i = 0; i < words.length; i += wordsPerCue) chunks.push(words.slice(i, i + wordsPerCue).join(' '));
   }
-  // Pass 2: timing (overlap, bad end, >7 s, too-fast) in cue order.
-  let prevEnd = -1;
-  let changedBlocks = droppedBlocks;
-  for (let i = 0; i < kept.length; i++) {
-    const c = kept[i];
-    const origStart = c.start;
-    const origEnd = c.end;
-    let start = c.start;
-    let end = c.end;
-    if (start < prevEnd) start = prevEnd + 40;
-    if (end <= start) end = start + 1000;
-    if (end - start > SRT_MAX_DUR_MS) end = start + SRT_MAX_DUR_MS;
-    const chars = c.text.replace(/\s/g, '').length;
-    const neededMs = Math.ceil((chars / SRT_MAX_CPS) * 1000);
-    if (neededMs > end - start) {
-      const nextStart = i + 1 < kept.length ? kept[i + 1].start : null;
-      let cap = start + SRT_MAX_DUR_MS;
-      if (nextStart !== null) cap = Math.min(cap, nextStart - 40);
-      const want = Math.min(start + neededMs, cap);
-      if (want > end) end = want;
-    }
-    if (end <= start) end = start + 1000;
-    c.start = start;
-    c.end = end;
-    // v6.1 (review catch): renumbering IS a change — formatSrt() rewrites
-    // the index to i+1 on output. A numbering-only file previously
-    // reported changedBlocks 0 and hit the no-send guard even though
-    // the output differed from the input.
-    if (c.textChanged || start !== origStart || end !== origEnd || c.index !== i + 1) changedBlocks++;
-    prevEnd = end;
-  }
-  const out = formatSrt(kept);
-  const after = auditSrtDetailed(out);
-  const countByKind = (list) => { const m = {}; for (const d of list) m[d.kind] = (m[d.kind] || 0) + 1; return m; };
-  const b = countByKind(before.defects);
-  const a = countByKind(after.defects);
-  const fixedByKind = {};
-  for (const k of Object.keys(b)) fixedByKind[k] = Math.max(0, b[k] - (a[k] || 0));
-  return { ok: true, out, cues: kept.length, changedBlocks, droppedBlocks, before, after, fixedByKind };
+  if (!chunks.length) return { ok: false, error: 'متن زیرنویس خالی است.' };
+  const segments = chunks.map((t, i) => ({
+    startMs: i * secondsPerCue * 1000,
+    endMs: (i + 1) * secondsPerCue * 1000 - 200,
+    text: t,
+  }));
+  const built = buildSrtFromSegments(segments);
+  if (!built.ok) return built;
+  return { ...built, kind: 'transcript', secondsPerCue, wordsPerCue };
 }
 
-module.exports = { parseSrt, formatSrt, parseTime, formatTime, srtToVtt, vttToSrt, srtToAss, shiftSrt, auditSrt, auditSrtDetailed, correctSrt, detectFirstSpeechSec, syncSubtitle };
+module.exports = { parseSrt, formatSrt, parseTime, formatTime, srtToVtt, vttToSrt, srtToAss, shiftSrt, auditSrt, fixSrt, splitLongSrtLines, buildSrtFixCaption, detectFirstSpeechSec, syncSubtitle, buildSrtFromSegments, buildSrtFromTranscript };

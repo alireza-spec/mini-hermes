@@ -19,9 +19,9 @@ const STORE_FILE = process.env.SCHEDULES_FILE
 function loadStore() {
   try {
     const j = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-    if (j && typeof j === 'object') return { reminders: [], watchers: [], notes: {}, ...j };
+    if (j && typeof j === 'object') return { reminders: [], watchers: [], notes: {}, reports: [], ...j };
   } catch { /* start empty */ }
-  return { reminders: [], watchers: [], notes: {} };
+  return { reminders: [], watchers: [], notes: {}, reports: [] };
 }
 
 function saveStore(s) {
@@ -153,6 +153,76 @@ class Scheduler {
     this.timers.set(item.id, t);
   }
 
+  // --- Reports (v6) -------------------------------------------------------
+  // A scheduled report is a job, not a reminder: at fire time the
+  // caller (server.js) rebuilds the content LIVE (reports.buildReport)
+  // and sends it — the stored job carries only kind + timing, never
+  // stale content. One-shot (minutes) or recurring (intervalMinutes).
+  addReport(userId, chatId, kind, minutes, intervalMinutes) {
+    const mins = Number(minutes);
+    if (!mins || mins <= 0 || mins > 60 * 24 * 7) {
+      return { ok: false, error: 'زمان اولین گزارش باید بین ۱ دقیقه تا ۷ روز باشد.' };
+    }
+    const interval = Number(intervalMinutes) || 0;
+    if (interval && (interval < 5 || interval > 60 * 24 * 7)) {
+      return { ok: false, error: 'فاصله‌ی تکرار گزارش باید دست‌کم ۵ دقیقه باشد.' };
+    }
+    const id = `rep${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+    const item = { id, userId, chatId, kind: String(kind || 'morning'), at: Date.now() + mins * 60000, intervalMinutes: interval || null, createdAt: nowIso() };
+    if (!Array.isArray(this.store.reports)) this.store.reports = [];
+    this.store.reports.push(item);
+    saveStore(this.store);
+    this._armReport(item);
+    return { ok: true, id, kind: item.kind, at: item.at, minutes: mins, intervalMinutes: item.intervalMinutes };
+  }
+
+  listReports(userId) {
+    return (this.store.reports || []).filter((r) => r.userId === userId);
+  }
+
+  cancelReport(userId, id) {
+    const i = (this.store.reports || []).findIndex((r) => r.id === id && r.userId === userId);
+    if (i < 0) return { ok: false, error: 'گزارش زمان‌بندی‌شده پیدا نشد.' };
+    const [item] = this.store.reports.splice(i, 1);
+    saveStore(this.store);
+    const t = this.timers.get(id);
+    if (t) { clearTimeout(t); clearInterval(t); this.timers.delete(id); }
+    return { ok: true, removed: item };
+  }
+
+  _armReport(item) {
+    const fire = () => {
+      this.onFire({ type: 'report', userId: item.userId, chatId: item.chatId, kind: item.kind, reportId: item.id });
+      if (item.intervalMinutes) {
+        item.at = Date.now() + item.intervalMinutes * 60000;
+        saveStore(this.store);
+      } else {
+        this.store.reports = (this.store.reports || []).filter((r) => r.id !== item.id);
+        saveStore(this.store);
+        this.timers.delete(item.id);
+      }
+    };
+    if (item.intervalMinutes) {
+      // First fire after `at`, then every interval while awake.
+      const delay = Math.max(0, item.at - Date.now());
+      const t0 = setTimeout(() => {
+        fire();
+        if ((this.store.reports || []).some((r) => r.id === item.id)) {
+          const t = setInterval(fire, item.intervalMinutes * 60000);
+          if (typeof t.unref === 'function') t.unref();
+          this.timers.set(item.id, t);
+        }
+      }, delay);
+      if (typeof t0.unref === 'function') t0.unref();
+      this.timers.set(item.id, t0);
+    } else {
+      const delay = Math.max(0, item.at - Date.now());
+      const t = setTimeout(fire, delay);
+      if (typeof t.unref === 'function') t.unref();
+      this.timers.set(item.id, t);
+    }
+  }
+
   // Re-arm everything stored (called on bot startup).
   rearmAll() {
     for (const r of this.store.reminders) {
@@ -163,8 +233,15 @@ class Scheduler {
       }
     }
     for (const w of this.store.watchers) this._armWatcher(w);
+    for (const rep of (this.store.reports || [])) {
+      if (rep.intervalMinutes || rep.at > Date.now()) this._armReport(rep);
+      else {
+        this.store.reports = this.store.reports.filter((x) => x.id !== rep.id);
+        this.onFire({ type: 'report', userId: rep.userId, chatId: rep.chatId, kind: rep.kind, reportId: rep.id });
+      }
+    }
     saveStore(this.store);
-    return { reminders: this.store.reminders.length, watchers: this.store.watchers.length };
+    return { reminders: this.store.reminders.length, watchers: this.store.watchers.length, reports: (this.store.reports || []).length };
   }
 }
 

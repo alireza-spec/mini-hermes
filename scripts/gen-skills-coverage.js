@@ -16,7 +16,7 @@ const list = skills.listSkills();
 const date = new Date().toISOString().slice(0, 10);
 
 const lines = [];
-lines.push('# Mini-Hermes — Skills coverage (v5)');
+lines.push('# Mini-Hermes — Skills coverage (v6)');
 lines.push('');
 lines.push('> Honest record, generated from `skills.js` (`listSkills()`). A skill is');
 lines.push('> **WIRED** only if `runSkill()` actually calls a real implementation that');
@@ -31,7 +31,7 @@ lines.push('');
 lines.push(`- Total skill files: **${list.total}**`);
 lines.push(`- WIRED: **${list.wired}**`);
 lines.push(`- MISSING: **${list.missing}**`);
-lines.push(`- Generated: ${date} (v5, from skills.js — re-run the generator after any map change: \`node scripts/gen-skills-coverage.js\`)`);
+lines.push(`- Generated: ${date} (v6, from skills.js — re-run the generator after any map change: \`node scripts/gen-skills-coverage.js\`)`);
 lines.push('');
 lines.push('| Skill | Status | Executor (module + function) | Note |');
 lines.push('|---|---|---|---|');
@@ -44,23 +44,19 @@ lines.push('');
 lines.push('## What MISSING means in practice');
 lines.push('');
 const missing = list.skills.filter((s) => s.status === 'missing');
-lines.push(`The remaining ${missing.length} missing skills are: ${missing.map((s) => s.name).join(', ')}.`);
-lines.push('');
-lines.push('By group: social networks and music (instagram, instagram-engagement-reading,');
-lines.push('instagram-page-monitoring, tiktok, x-twitter, pinterest, spotify, soundcloud,');
-lines.push('song-identification-music, telegram-search-awareness) need an account, a key or');
-lines.push('an API the user has not provided; email, cloudflare and supabase need a key or');
-lines.push('an account too; subtitle-creation needs a transcription engine (Whisper) that');
-lines.push('is not installed; bot-presentation cannot be extracted cleanly from server.js');
-lines.push('(the menu builder depends on statusText/memoryText/modelPicker there);');
-lines.push('news-analysis, scheduled-reports and sports-reminders-alerts were downgraded');
-lines.push('in v5 because their v4 "wired" entries only called a reminder or a raw search');
-lines.push('and did no analysis or report building; draft-first-workflow, credential-setup');
-lines.push('and sports-recognition are not wireable as skills in this dispatcher.');
-lines.push('(account-creation was in that group in v4 but IS wired in v5 via browse.js');
-lines.push('signupWith — its success path needs Playwright in the codespace.)');
-lines.push('Each missing skill needs a real module, key or account first; the dispatcher');
-lines.push('cannot wire what does not exist.');
+if (missing.length === 0) {
+  lines.push('All 139 skills are WIRED — none missing. A skill that needs a');
+  lines.push('key, token or login (Instagram, Spotify, Cloudflare, Supabase,');
+  lines.push('Gmail, AudD, …) is wired through its real client and fails');
+  lines.push('honestly naming the missing credential when it is not set;');
+  lines.push('it never invents data. See test/test-v6-skills.js for the');
+  lines.push('per-skill proof (real result or honest named refusal).');
+} else {
+  lines.push(`The remaining ${missing.length} missing skills are: ${missing.map((s) => s.name).join(', ')}.`);
+  lines.push('');
+  lines.push('Each missing skill needs a real module, key or account first; the dispatcher');
+  lines.push('cannot wire what does not exist.');
+}
 lines.push('');
 
 fs.writeFileSync(outPath, lines.join('\n'));
