@@ -12,7 +12,7 @@
 // lane is tried before failing. Keys are NEVER logged.
 'use strict';
 
-const aifallback = require('./aifallback'); // v6.4: TokenRouter/Groq/OpenRouter lanes (env keys only)
+const aifallback = require('./aifallback'); // v6.4: eight fallback lanes (TokenRouter/Groq/FreeModel/LiteRouter/Gonka/OpenRouter/Inception/OneAI, env keys only)
 
 const LANES = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
 const BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');

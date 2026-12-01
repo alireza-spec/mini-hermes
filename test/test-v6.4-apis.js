@@ -142,7 +142,7 @@ function jsonBody(obj, status = 200) {
     const fetchImpl = stubFetch((url, opts) => {
       sawUrl = url;
       const body = JSON.parse(opts.body);
-      assert.strictEqual(body.model, 'llama-3.3-70b-versatile');
+      assert.strictEqual(body.model, 'openai/gpt-oss-120b');
       assert.strictEqual(body.stream, false);
       return jsonBody({ choices: [{ message: { content: 'Hi there' } }] });
     });

@@ -311,12 +311,16 @@ async function probeFallbackLanes() {
   const lanes = aifallback.providers();
   FALLBACK_PROBE.ran = true;
   FALLBACK_PROBE.at = new Date().toISOString();
-  FALLBACK_PROBE.lanes = [];
-  for (const p of lanes) {
+  // v6.4 lanes: eight lanes, most of them slow (14–25 s/call) — probe
+  // them in PARALLEL, or the startup probe serializes to ~3 minutes.
+  // OneAI allows only one concurrent request, but the probe makes
+  // exactly one OneAI call, so there is no clash. callProvider never
+  // throws, so Promise.all cannot reject here.
+  FALLBACK_PROBE.lanes = await Promise.all(lanes.map(async (p) => {
     const started = Date.now();
     const r = await aifallback.callProvider(p, [{ role: 'user', content: 'pong' }], { timeoutMs: 12000, maxTokens: 10 });
-    FALLBACK_PROBE.lanes.push({ provider: p.name, model: p.model, ok: r.ok, ms: Date.now() - started, error: r.ok ? null : r.error });
-  }
+    return { provider: p.name, model: p.model, ok: r.ok, ms: Date.now() - started, error: r.ok ? null : r.error };
+  }));
   console.log(`[mini-hermes] fallback probe: ${lanes.length ? FALLBACK_PROBE.lanes.map((l) => `${l.provider}:${l.ok ? 'ok' : 'fail'}`).join(', ') : 'no fallback lanes configured'}`);
   return FALLBACK_PROBE;
 }
@@ -523,7 +527,7 @@ const UI_TEXT = {
   // name the problem AND the alternative, never a generic error.
   // v6.4: shown ONLY when a fallback lane was configured and tried and
   // still failed — TokenRouter is named because it was actually tried.
-  quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. کلید دوم و TokenRouter هم امتحان شدن و جواب ندادن؛ تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
+  quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. کلید دوم و TokenRouter هم امتحان شدن و جواب ندادن؛ بقیه‌ی مسیرهای جایگزین هم امتحان شدن و جواب ندادن؛ تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
   // v6.4: same quota failure, but NO fallback lane was configured at
   // all — say so plainly instead of pretending TokenRouter was tried.
   quotaExhaustedNoFallback: 'سهمیه‌ی رایگان این کلید تمام شد. کلید دوم هم امتحان شد و جواب نداد؛ مسیر جایگزین (TokenRouter) تنظیم نشده — کلیدش را در Codespaces secrets با نام TOKENROUTER_API_KEY بگذار. تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',

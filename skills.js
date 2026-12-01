@@ -96,7 +96,7 @@ const build = require('./build'); // v6.3: BUILD-PLATFORMS (bots/sites/apps/db/d
 const githubMod = require('./github'); // v6.4: GITHUB-MASTERY (full GitHub REST client — repos/branches/push/PRs/issues/Actions/Pages/secrets/releases/search; token env-first then DM store; writes propose-then-run)
 const vpn = require('./vpn'); // v6.3: VPN / proxy / networking section (vpn-proxy, v2ray-configs, subscription-management)
 const translateMod = require('./translate'); // v6.4: translation lanes — AI -> DeepL (DEEPL_API_KEY) -> MyMemory (no key)
-const aifallback = require('./aifallback'); // v6.4: non-Gemini AI fallback lanes — TokenRouter + Groq + OpenRouter (OpenAI-compat, env keys only)
+const aifallback = require('./aifallback'); // v6.4: non-Gemini AI fallback lanes — TokenRouter + Groq + FreeModel + LiteRouter + Gonka + OpenRouter + Inception + OneAI (OpenAI-compat, env keys only)
 const worldtime = require('./worldtime'); // v6.4: live world clock — timeapi.io primary, WorldTimeAPI fallback (both free, no key)
 const holidaysMod = require('./holidays'); // v6.4: public holidays — Nager.Date (free, no key; no Iran data — HTTP 204)
 // v6.3 SILCO-PARITY ports (new modules, node built-ins only, 0 MB
