@@ -60,6 +60,16 @@
 //   plainly when one is missing instead of pretending a job ran.
 'use strict';
 
+// v6: PYTHONNOUSERSITE=1 hides ~/.local site-packages from every child
+// `python3` this process spawns (proven on this VM: telethon 1.45.0 was
+// installed yet `python3 -c "import telethon"` raised ModuleNotFoundError
+// until the override). That made the bot report tools as "not installed"
+// right after installing them. Un-hide the user site once, up front, so
+// every tool check (checkTools, stream.py --check, chartstool, Persian
+// PNG) sees the same packages pip installed. Harmless where the variable
+// is unset (the codespace): setting it to '0' changes nothing there.
+process.env.PYTHONNOUSERSITE = '0';
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -85,6 +95,7 @@ const skillsMod = require('./skills'); // v5: skill dispatcher (118 wired / 21 m
 const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
 const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
+const subtitles = require('./subtitles'); // v6: deterministic SRT audit + repair (correctSrt)
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -3606,18 +3617,59 @@ async function handleCallbackQuery(cb) {
       return;
     }
     if (parts[1] === 'install') {
-      await editHtml(chatId, msg.message_id, '▣ در حال نصب ابزارهای یوزربات…', backHomeKeyboard());
-      const healed = await heal.healTool('Telethon', async () => {
-        const env = await userbotEnv();
-        if (!env || !env.telethon) throw new Error('Telethon نصب نیست');
-        return { ok: true };
-      }, async () => {
-        await new Promise((resolve, reject) => {
-          execFile('bash', [path.join(__dirname, 'scripts', 'install-userbot.sh')], { timeout: 300000 }, (err) => (err ? reject(err) : resolve()));
-        });
+      // v6: two separate steps with their own timeouts + the install log
+      // tail on failure. v5 ran both steps in ONE bash call under a
+      // 300 s timeout and threw away all output, so a slow py-tgcalls
+      // download killed the run AFTER telethon had installed — and the
+      // user only ever saw the generic "Command failed: bash ...".
+      const logFile = '/tmp/mini-hermes-userbot-install.log';
+      const runStep = (step, timeoutMs) => new Promise((resolve) => {
+        execFile('bash', [path.join(__dirname, 'scripts', 'install-userbot.sh'), step],
+          { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, USERBOT_INSTALL_LOG: logFile } },
+          (err, stdout, stderr) => {
+            const out = `${stdout || ''}\n${stderr || ''}`.split('\n').map((l) => l.trim()).filter(Boolean);
+            resolve({ ok: !err, timedOut: !!(err && err.killed), tail: out.slice(-5), code: err ? err.code : 0 });
+          });
       });
+      const readLogTail = () => {
+        try {
+          const lines = fs.readFileSync(logFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
+          return lines.slice(-5);
+        } catch { return []; }
+      };
+      const envBefore = await userbotEnv();
+      if (envBefore && envBefore.telethon && envBefore.pytgcalls) {
+        await editHtml(chatId, msg.message_id, 'Telethon و py-tgcalls هر دو نصب‌اند؛ چیزی برای نصب نبود.', backHomeKeyboard());
+        return;
+      }
+      await editHtml(chatId, msg.message_id, '▣ در حال نصب Telethon… (مرحله ۱ از ۲)', backHomeKeyboard());
+      const t = await runStep('telethon', 300000);
+      const envMid = await userbotEnv();
+      if (!t.ok || !(envMid && envMid.telethon)) {
+        const tail = [...t.tail, ...readLogTail()].slice(-5);
+        heal.recordDiagnosis([{ step: 'telethon', ok: false, detail: tail.join(' | ') || 'بدون خروجی نصب' }], '');
+        await editHtml(chatId, msg.message_id, `نصب Telethon نشد${t.timedOut ? ' (وقت ۵ دقیقه‌ای تمام شد)' : ''} — علت را از خروجی نصب می‌بینی:\n${escapeHtml(tail.join('\n') || 'بدون خروجی — فایل نصب خالی است.')}\nدوباره «نصب» را بزن؛ اگر باز هم نشد، همین پیام را برای بررسی بفرست.`, backHomeKeyboard());
+        return;
+      }
+      await editHtml(chatId, msg.message_id, '▣ Telethon نصب شد ✓ — در حال نصب py-tgcalls… (مرحله ۲ از ۲، چند دقیقه طول می‌کشد)', backHomeKeyboard());
+      const p = await runStep('pytgcalls', 900000);
       const env2 = await userbotEnv();
-      await editHtml(chatId, msg.message_id, `${escapeHtml(healed.detail)}${env2 ? `\nTelethon: ${env2.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env2.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env2.ffmpeg ? 'هست' : 'نیست'}` : ''}`, backHomeKeyboard());
+      const status = env2 ? `\nTelethon: ${env2.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env2.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env2.ffmpeg ? 'هست' : 'نیست'}` : '';
+      if (env2 && env2.telethon && env2.pytgcalls) {
+        await editHtml(chatId, msg.message_id, `یوزربات آماده شد — Telethon و py-tgcalls هر دو نصب‌اند.${status}`, backHomeKeyboard());
+      } else if (env2 && env2.telethon) {
+        const tail = [...p.tail, ...readLogTail()].slice(-5);
+        heal.recordDiagnosis([{ step: 'pytgcalls', ok: false, detail: tail.join(' | ') || 'بدون خروجی نصب' }], '');
+        await editHtml(chatId, msg.message_id, `Telethon نصب شد ✓ ولی py-tgcalls نصب نشد${p.timedOut ? ' (وقت ۱۵ دقیقه‌ای تمام شد)' : ''} — ورود به یوزربات ممکن است، ولی پخش ویدیویی تماس گروهی در دسترس نیست.${tail.length ? `\nآخرین خطای نصب:\n${escapeHtml(tail.join('\n'))}` : ''}${status}`, backHomeKeyboard());
+      } else if (!env2) {
+        // v6.1 (review catch): the env check itself failed — do not claim
+        // telethon is missing when the check never ran.
+        heal.recordDiagnosis([{ step: 'telethon-verify', ok: false, detail: 'بررسی وضعیت نصب اجرا نشد (stream.py --check خروجی نداد)' }], '');
+        await editHtml(chatId, msg.message_id, 'نصب انجام شد ولی نتوانستم وضعیت نصب را بررسی کنم (بررسی محیط خروجی نداد) — دوباره «نصب» را بزن؛ اگر باز هم همین پیام آمد، خبرم کن.', backHomeKeyboard());
+      } else {
+        heal.recordDiagnosis([{ step: 'telethon-verify', ok: false, detail: 'پس از نصب، Telethon تایید نشد' }], '');
+        await editHtml(chatId, msg.message_id, `نصب کامل نشد — Telethon هم تایید نشد.${status}`, backHomeKeyboard());
+      }
       return;
     }
     return;
@@ -4000,21 +4052,6 @@ function auditSrt(text) {
   });
   return { blocks, defects };
 }
-function fixSrt(text) {
-  const { blocks } = auditSrt(text);
-  const fixed = [];
-  let prevEnd = -1;
-  blocks.forEach((b, i) => {
-    let start = srtTimeToMs(b.start);
-    let end = srtTimeToMs(b.end);
-    if (end <= start) end = start + 1000;
-    if (start < prevEnd) start = prevEnd + 40;
-    if (end <= start) end = start + 1000;
-    fixed.push(`${i + 1}\n${srtMsToTime(start)} --> ${srtMsToTime(end)}\n${b.text}`);
-    prevEnd = end;
-  });
-  return fixed.join('\n\n') + '\n';
-}
 function srtToVtt(text) {
   const blocks = parseSrt(text);
   const out = ['WEBVTT', ''];
@@ -4103,24 +4140,44 @@ async function makeGifFlow(userId, chatId, file, text) {
 }
 
 async function fixSrtFile(userId, chatId, file) {
-  // v3 anti-fake: count the real diff (audit before/after) and verify
-  // the output on disk BEFORE sending. The reply states what really
-  // changed — counted by code, not by the model.
+  // v6 anti-fake (hard rule): a "fixed" file is sent ONLY when blocks
+  // actually changed — counted by the corrector AND verified by
+  // re-reading the written file from disk and diffing it against the
+  // input. v5 sent the file with caption «اصلاح شد» while 0 blocks had
+  // changed (the corrector only fixed timing, so long lines, duplicates
+  // and the rest survived untouched). If nothing changed, say so plainly
+  // and send NO file as fixed.
   const receipt = work.createReceipt('srt-fix');
   receipt.markTool('srt-fix');
   try {
     const text = fs.readFileSync(file.path, 'utf8');
-    const before = auditSrt(text);
-    const fixed = fixSrt(text);
-    const after = auditSrt(fixed);
-    const changed = work.countChangedBlocks(text, fixed);
+    const corrected = subtitles.correctSrt(text);
+    if (!corrected.ok) { await sendHtml(chatId, { text: `تصحیح نشد: ${escapeHtml(corrected.error || 'زیرنویس خوانده نشد.')}` }); return; }
+    const before = corrected.before;
+    const after = corrected.after;
+    const fixedCount = Math.max(0, before.defectCount - after.defectCount);
     const outPath = file.path.replace(/\.[^.]+$/, '') + '-fixed.srt';
-    fs.writeFileSync(outPath, fixed);
+    fs.writeFileSync(outPath, corrected.out);
+    // Verify from DISK: re-read the written file and diff it against
+    // the input — the in-memory string is not proof.
+    const onDisk = fs.readFileSync(outPath, 'utf8');
+    const diskChanged = work.countChangedBlocks(text, onDisk);
     const verified = await work.verifyFile(outPath);
     receipt.finish(outPath);
+    if (corrected.changedBlocks === 0 || diskChanged.changedBlocks === 0) {
+      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      // v6.1 (review catch): report what REMAINS (after), never what was
+      // there before — the breakdown must not claim defects that the
+      // corrector already fixed.
+      const byKind = {};
+      for (const d of after.defects) byKind[d.kind] = (byKind[d.kind] || 0) + 1;
+      const remaining = Object.entries(byKind).map(([k, n]) => `${k}: ${n}`).join('، ');
+      await sendHtml(chatId, { text: `هیچ چیزی عوض نشد — ${after.defectCount} ایراد هنوز هست${remaining ? ` (${remaining})` : ''}. فایل اصلاح‌شده‌ای نفرستادم، چون چیزی برای اصلاح نبود (ایرادهای باقی‌مانده با اصلاح خودکار درست نمی‌شوند).` });
+      return;
+    }
     await sendAction(chatId, 'upload_document');
     await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath),
-      `زیرنویس اصلاح شد: ${before.blocks.length} بلوک، ${before.defects.length} ایراد بود، ${after.defects.length} ایراد ماند، ${changed.changedBlocks} بلوک عوض شد (${verified.lines} خط، ${verified.bytes} بایت).`);
+      `زیرنویس اصلاح شد: ${before.cues} بلوک، ${before.defectCount} ایراد بود، ${fixedCount} ایراد رفع شد، ${after.defectCount} ایراد ماند، ${corrected.changedBlocks} بلوک عوض شد (${verified.lines} خط، ${verified.bytes} بایت).`);
     try { fs.unlinkSync(outPath); } catch { /* ignore */ }
   } catch (err) {
     await sendHtml(chatId, { text: `تصحیح نشد: ${escapeHtml(err.message)}` });

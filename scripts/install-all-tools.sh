@@ -24,6 +24,11 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
+# v6: PYTHONNOUSERSITE=1 (set on this VM) hides ~/.local site-packages,
+# so `python3 -c "import X"` reports user-installed modules as missing.
+# Re-enable the user site for every check below (no-op in the codespace).
+export PYTHONNOUSERSITE=0
+
 check_cli() { command -v "$1" >/dev/null 2>&1; }
 check_py() { python3 -c "import $1" >/dev/null 2>&1; }
 
