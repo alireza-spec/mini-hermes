@@ -99,7 +99,10 @@ const movies = require('./movies'); // v6.1: movie context refinements + clean r
 const jellykit = require('./jellykit'); // v6.2: JellyKit tools (native first, real page in browser for the long tail)
 const presentation = require('./presentation'); // Batch K port: grouped help, skill categories, mode cards, status pill, smart pick
 const liveStatus = require('./live-status'); // Umbrella 00:12: reusable in-place live status + real Stop button for long tasks
+const nav = require('./nav'); // v6.4: per-chat navigation stack + ↩ برگشت on every non-root keyboard
 const selftest = require('./selftest'); // v6.4 JUDGMENT: /selftest + live disk guard (8 GB floor — the Altare lesson)
+const aifallback = require('./aifallback'); // v6.4: TokenRouter/Groq/OpenRouter fallback lanes (env keys only)
+const aiMod = require('./ai'); // v6.4: Pollinations last-resort text lane (no key)
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -153,6 +156,11 @@ const MODEL_CANDIDATES = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-fl
 // e.g. a future 2.5-flash-style removal) — never primary, never picked.
 const PROBE_DEAD = new Set();
 const MODEL_PROBE = { ran: false, at: null, primary: null, onlyLite: false, results: [] };
+// v6.4: non-Gemini fallback-lane probe state (TokenRouter first).
+// Same shape idea as MODEL_PROBE, but per-lane: { provider, model,
+// ok, ms, error }. Populated by probeFallbackLanes() at startup and
+// on the 6 h re-probe; /status shows it via modelProbeLine().
+const FALLBACK_PROBE = { ran: false, at: null, lanes: [] };
 
 // Per-model measured latency (Batch K smart pick: fastest = lowest
 // MEASURED latency, never guessed). { model: { samples, totalMs,
@@ -279,12 +287,37 @@ async function probeModels() {
 }
 
 function modelProbeLine() {
-  if (!MODEL_PROBE.ran) return 'مدل زنده: <code>در حال پروب…</code>';
-  if (MODEL_PROBE.primary) {
+  let base;
+  if (!MODEL_PROBE.ran) base = 'مدل زنده: <code>در حال پروب…</code>';
+  else if (MODEL_PROBE.primary) {
     const warn = MODEL_PROBE.onlyLite ? ' — هشدار: فقط مدل ضعیف جواب می‌دهد، مغز قوی در دسترس نیست.' : '';
-    return `مدل زنده: <code>${MODEL_PROBE.primary}</code> (پروب استارتاپ)${warn}`;
+    base = `مدل زنده: <code>${MODEL_PROBE.primary}</code> (پروب استارتاپ)${warn}`;
+  } else {
+    base = 'مدل زنده: <code>هیچ مدلی جواب نداد</code> — تماس‌های هوش مصنوعی احتمالاً خطا می‌دهند.';
   }
-  return 'مدل زنده: <code>هیچ مدلی جواب نداد</code> — تماس‌های هوش مصنوعی احتمالاً خطا می‌دهند.';
+  // v6.4: name the live fallback lane after the primary, so /status
+  // shows what answers when Gemini is down.
+  if (!FALLBACK_PROBE.ran) return base;
+  const live = FALLBACK_PROBE.lanes.filter((l) => l.ok).map((l) => l.provider).join(', ');
+  return base + (live ? ` — جایگزین زنده: <code>${live}</code>` : ' — جایگزین: هیچ‌کدام');
+}
+
+// v6.4: probe the non-Gemini fallback lanes (TokenRouter first) with a
+// tiny 'pong' call each — best-effort, never throws. Runs at startup
+// after probeModels and on the 6 h re-probe. Only configured lanes are
+// probed; with no fallback key set it records that plainly.
+async function probeFallbackLanes() {
+  const lanes = aifallback.providers();
+  FALLBACK_PROBE.ran = true;
+  FALLBACK_PROBE.at = new Date().toISOString();
+  FALLBACK_PROBE.lanes = [];
+  for (const p of lanes) {
+    const started = Date.now();
+    const r = await aifallback.callProvider(p, [{ role: 'user', content: 'pong' }], { timeoutMs: 12000, maxTokens: 10 });
+    FALLBACK_PROBE.lanes.push({ provider: p.name, model: p.model, ok: r.ok, ms: Date.now() - started, error: r.ok ? null : r.error });
+  }
+  console.log(`[mini-hermes] fallback probe: ${lanes.length ? FALLBACK_PROBE.lanes.map((l) => `${l.provider}:${l.ok ? 'ok' : 'fail'}`).join(', ') : 'no fallback lanes configured'}`);
+  return FALLBACK_PROBE;
 }
 // Only these Telegram user ids may use the bot (the three Hermes people).
 // Overridable via ALLOWED_USERS (comma-separated ids).
@@ -403,7 +436,7 @@ const UI_TEXT = {
     restart: '► شروع دوباره',
     edit: '✎ ویرایش',
     dismiss: '✕ بستن',
-    back: '► برگشت',
+    back: '↩ برگشت', // v6.4: one Back label everywhere (was '► برگشت')
     model: '◇ مدل',
     newChat: '► گفت‌وگوی تازه',
     factory: '✄ کارخانه تولید محتوا',
@@ -487,7 +520,12 @@ const UI_TEXT = {
   secretsDmOnly: 'کلیدها فقط در چت خصوصی پذیرفته می‌شوند.',
   // Immediate honest notice when a free lane is exhausted (Vega pattern):
   // name the problem AND the alternative, never a generic error.
-  quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. جایگزین: کلید دوم را امتحان می‌کنم؛ اگر آن هم تمام شده، تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
+  // v6.4: shown ONLY when a fallback lane was configured and tried and
+  // still failed — TokenRouter is named because it was actually tried.
+  quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. کلید دوم و TokenRouter هم امتحان شدن و جواب ندادن؛ تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
+  // v6.4: same quota failure, but NO fallback lane was configured at
+  // all — say so plainly instead of pretending TokenRouter was tried.
+  quotaExhaustedNoFallback: 'سهمیه‌ی رایگان این کلید تمام شد. کلید دوم هم امتحان شد و جواب نداد؛ مسیر جایگزین (TokenRouter) تنظیم نشده — کلیدش را در Codespaces secrets با نام TOKENROUTER_API_KEY بگذار. تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
   // v4 — specific AI failure reasons (self-healing): the user always
   // hears WHAT broke, never a bare generic error.
   aiServerError: (detail) => `سرور هوش مصنوعی جواب نداد (${detail}). هر دو مسیر — مدل قوی و مدل جایگزین، با هر دو کلید — امتحان شد و نشد. یه دقیقه دیگه دوباره بگو؛ اگر باز هم نشد، مشکل از سمت سروره، نه از تو.`,
@@ -604,18 +642,25 @@ function contextualKeyboard({ text, userText, proposalId } = {}) {
   for (let i = 0; i < items.length; i += 2) {
     rows.push(items.slice(i, i + 2).map(([label, cb]) => btn(label, cb)));
   }
-  return { inline_keyboard: rows };
+  const kb = { inline_keyboard: rows };
+  // v6.4: a proposal message (تایید/لغو) IS a view — it gets a Back row
+  // so the user can walk away from the card to the previous view. Plain
+  // chat answers (summarise/translate/ideas attachments) are NOT views
+  // and keep no navigation buttons, per the v6.1 contextual rule.
+  return proposalId ? nav.ensureBack(kb) : kb;
 }
 
 // Auto next-step keyboard for a task kind: max 2 rows, dismiss included.
 // Buttons carry their Bot API 9.4 style via btn().
+// v6.4: every next-steps view is a non-root view — it carries ↩ برگشت
+// right before ✕ بستن, so Close can never strand the user again.
 function nextStepsKeyboard(kind) {
   const items = UI_TEXT.nextSteps[kind] || UI_TEXT.nextSteps.fileGeneric;
   const rows = [];
   for (let i = 0; i < items.length; i += 2) {
     rows.push(items.slice(i, i + 2).map(([text, cb]) => btn(text, cb)));
   }
-  return { inline_keyboard: rows };
+  return nav.ensureBackAndClose({ inline_keyboard: rows });
 }
 
 // ---------------------------------------------------------------------------
@@ -1427,7 +1472,8 @@ function toolsKeyboard() {
 // is sent ONLY when a step genuinely needs its own (file delivery,
 // long answer, progress panel).
 // ---------------------------------------------------------------------------
-const panelStacks = new Map(); // chatId -> [screenKey, ...]
+// v6.4: navigation state lives in nav.js (per-chat view stack +
+// panel message id). panelStacks is gone — see showPanel/panelBack.
 
 function panelScreen(key, chatId, userId) {
   const b = UI_TEXT.buttons;
@@ -1485,32 +1531,67 @@ function panelScreen(key, chatId, userId) {
   }
 }
 
+// v6.4: the navigation stack lives in nav.js now (views are
+// descriptors: panel keys re-rendered live, snapshots for command
+// answers). panelStacks is gone — same behavior, wider coverage:
+// showPanel pushes, Back pops, Home resets. The panel message id is
+// tracked so Back on any OTHER message never pops (it peeks instead).
 async function showPanel(chatId, messageId, key, userId) {
   const screen = panelScreen(key, chatId, userId);
   if (!screen) return false;
-  const stack = panelStacks.get(chatId) || [];
-  if (stack[stack.length - 1] !== key) stack.push(key);
-  panelStacks.set(chatId, stack);
+  nav.pushView(chatId, { kind: 'panel', key });
+  nav.setPanelMessage(chatId, messageId);
   await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
   return true;
+}
+
+// Render one stacked view into a message: panel keys re-render live
+// (status/disk stay fresh), snapshots replay exactly what was shown.
+// Does NOT touch the panel message id — only the panel flow
+// (showPanel/panelBack/panelHome) owns that.
+async function renderNavView(chatId, messageId, view, userId) {
+  if (!view) return panelHome(chatId, messageId, userId);
+  if (view.kind === 'panel') {
+    const screen = panelScreen(view.key, chatId, userId);
+    if (!screen) return panelHome(chatId, messageId, userId);
+    await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
+    return true;
+  }
+  if (view.kind === 'snapshot') {
+    await editHtml(chatId, messageId, view.text, view.replyMarkup);
+    return true;
+  }
+  return panelHome(chatId, messageId, userId);
 }
 
 async function panelBack(chatId, messageId, userId) {
-  const stack = panelStacks.get(chatId) || [];
-  stack.pop();
-  const prev = stack.length ? stack[stack.length - 1] : 'home';
-  panelStacks.set(chatId, stack);
-  const screen = panelScreen(prev, chatId, userId);
-  if (!screen) return false;
+  const prev = nav.popToPrevious(chatId);
+  nav.setPanelMessage(chatId, messageId);
+  if (!prev) return panelHome(chatId, messageId, userId);
+  return renderNavView(chatId, messageId, prev, userId);
+}
+
+async function panelHome(chatId, messageId, userId) {
+  nav.resetToHome(chatId);
+  nav.setPanelMessage(chatId, messageId);
+  const screen = panelScreen('home', chatId, userId);
   await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
   return true;
 }
 
-async function panelHome(chatId, messageId, userId) {
-  panelStacks.set(chatId, ['home']);
-  const screen = panelScreen('home', chatId, userId);
-  await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
-  return true;
+// The Back press itself (v6.4). Three cases, one rule: a message
+// pops only its OWN history. The panel message pops the stack; a
+// standalone message pops only the snapshots it rendered itself
+// (chronological — Back walks back through that message's own pages
+// to the menu); anything else (approval cards, task bars — views
+// that were never pushed) peeks at the stack top without popping, so
+// it can never corrupt the panel flow. Always edits the SAME message.
+async function navBack(chatId, messageId, userId) {
+  const top = nav.peek(chatId);
+  if (nav.isPanelMessage(chatId, messageId)) return panelBack(chatId, messageId, userId);
+  if (top && top.kind === 'snapshot' && top.messageId === messageId) return panelBack(chatId, messageId, userId);
+  if (!top) return panelHome(chatId, messageId, userId);
+  return renderNavView(chatId, messageId, top, userId);
 }
 
 function modelPickerKeyboard(currentModel) {
@@ -1523,8 +1604,8 @@ function modelPickerKeyboard(currentModel) {
     [btn('◈ ارزون‌ترین مدل', 'model:smart:cheapest')],
   ];
   for (const m of UI_TEXT.models) rows.push([btn((m.id === currentModel ? '✓ ' : '') + m.label, `model:set:${m.id}`)]);
-  rows.push([btn(UI_TEXT.buttons.dismiss, 'dismiss')]);
-  return { inline_keyboard: rows };
+  // v6.4: Back beside Close — the model screen is a non-root view.
+  return nav.ensureBackAndClose({ inline_keyboard: rows });
 }
 
 function modelPickerText(currentModel) {
@@ -1553,29 +1634,36 @@ function applySmartPick(userId, kind) {
 
 // Approval card: تایید / ویرایش / لغو. Nothing consequential runs
 // until the owner approves; Edit lets him fix the detail first.
+// v6.4: Back row — the card is a view, and Back walks away from it
+// to the previous view (the pending action stays pending; saying
+// «انجام بده» in chat still consumes it).
 function confirmKeyboard(id) {
   const b = UI_TEXT.buttons;
-  return {
+  return nav.ensureBack({
     inline_keyboard: [[
       btn(b.confirm, `confirm:${id}:yes`),
       btn(b.edit, `confirm:${id}:edit`),
       btn(b.cancel, `confirm:${id}:no`),
     ]],
-  };
+  });
 }
 
 function stopKeyboard(id) {
-  return { inline_keyboard: [[btn(UI_TEXT.buttons.stop, `task:${id}:stop`)]] };
+  // v6.4: Back stops the AI task first, then goes back
+  // (nav:back:task:<id> — a ticking status edit must never fight the
+  // Back render).
+  return nav.ensureTaskBack({ inline_keyboard: [[btn(UI_TEXT.buttons.stop, `task:${id}:stop`)]] }, id);
 }
 
 // Universal task control bar: running -> [توقف موقت][توقف],
 // paused -> [ادامه][توقف]. Stopping really stops the work.
+// v6.4: Back row stops the task first, then goes back (same callback).
 function taskControlKeyboard(id, paused) {
   const b = UI_TEXT.buttons;
   const row = paused
     ? [btn(b.resume, `task:${id}:resume`), btn(b.stop, `task:${id}:stop`)]
     : [btn(b.pause, `task:${id}:pause`), btn(b.stop, `task:${id}:stop`)];
-  return { inline_keyboard: [row] };
+  return nav.ensureTaskBack({ inline_keyboard: [row] }, id);
 }
 
 function progressBar(pct) {
@@ -2401,6 +2489,21 @@ async function handleCancel(msg) {
   return true;
 }
 
+// v6.4: stop a task by id (Back on a task bar). Mirrors the
+// task:<id>:stop branch, except silent mode skips the stopped-line
+// edit — navBack edits the same message to the previous view right
+// after, so the stopped line would only flash. The caller still
+// drops the result (it checks task.cancelled), so nothing is
+// delivered from a stopped task.
+function cancelTaskById(id, userId, { silent = false } = {}) {
+  const task = [...runningTasks.values(), ...aiTasks.values()].find((t) => t.id === id);
+  if (!task || task.userId !== userId) return false;
+  task.cancelled = true;
+  if (typeof task.abort === 'function') { try { task.abort(); } catch { /* ignore */ } }
+  if (!silent) editTaskMessage(task, UI_TEXT.cancelled).catch(() => {});
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // Safe terminal: read-only only. execFile, NO shell, 15s timeout,
 // output capped at 4000 chars. Anything else is refused, never executed.
@@ -2475,24 +2578,48 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
   // progress message — it genuinely needs one.)
   const editMessageId = opts.editMessageId || null;
   const send = async (text, replyMarkup) => {
+    const isRoot = name === 'new';
     if (editMessageId) {
+      if (isRoot) {
+        // A fresh chat resets navigation to the glass menu.
+        nav.resetToHome(chatId);
+        nav.setPanelMessage(chatId, editMessageId);
+      } else if (replyMarkup && Array.isArray(replyMarkup.inline_keyboard) && replyMarkup.inline_keyboard.length) {
+        // v6.4: a command answer that REPLACES a message is a view —
+        // push a snapshot (with its message id) so Back returns to
+        // the view it came from instead of skipping it. The snapshot
+        // keyboard is Back-guaranteed (safety net over the builders).
+        // No keyboard = a transient prompt, not a view — nothing to
+        // go back from, so nothing is pushed.
+        const markup = nav.ensureBack(replyMarkup);
+        nav.pushView(chatId, { kind: 'snapshot', text, replyMarkup: markup, messageId: editMessageId });
+        await editHtml(chatId, editMessageId, text, markup);
+        return { message_id: editMessageId };
+      }
       await editHtml(chatId, editMessageId, text, replyMarkup);
       return { message_id: editMessageId };
     }
     const body = { text, reply_to_message_id: msg.message_id };
     if (replyMarkup) body.reply_markup = replyMarkup;
-    return sendHtml(chatId, body);
+    const sent = await sendHtml(chatId, body);
+    if (isRoot && sent && sent.message_id) {
+      nav.resetToHome(chatId);
+      nav.setPanelMessage(chatId, sent.message_id);
+    }
+    return sent;
   };
   switch (name) {
     case 'start':
       // Welcome card, never a chat ramble — and never a pending
       // submenu/prompt: /start always resets to home (v4.1).
       clearPendingPrompts(userId);
-      await sendHtml(chatId, {
+      nav.resetToHome(chatId);
+      const started = await sendHtml(chatId, {
         text: UI_TEXT.welcomeCollapsed,
         reply_markup: welcomeKeyboard(false),
         reply_to_message_id: msg.message_id,
       });
+      if (started && started.message_id) nav.setPanelMessage(chatId, started.message_id);
       return true;
     case 'help':
       await send(helpText(), helpKeyboard());
@@ -2579,7 +2706,7 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
         lines.push(`• کاربر ${uid} — ${g.scopes.join('، ')} — تا ${until}`);
         rows.push([{ text: `لغو دسترسی ${uid}`, callback_data: `grant:revoke:${key}` }]);
       }
-      await send(lines.join('\n'), { inline_keyboard: rows });
+      await send(lines.join('\n'), nav.ensureBack({ inline_keyboard: rows }));
       return true;
     }
     case 'scan':
@@ -2902,7 +3029,16 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
 
 async function answerWith(chatId, text, editMessageId, replyMarkup) {
   if (editMessageId) {
-    await editHtml(chatId, editMessageId, text, replyMarkup);
+    // v6.4: a live answer REPLACES the panel message, so it is a view
+    // — it gets a Back row and a snapshot push, like command answers.
+    // Terminal error answers carry no keyboard at all; they get a
+    // Back-only row, otherwise the panel message strands the user
+    // with no buttons and no way back.
+    const markup = replyMarkup && Array.isArray(replyMarkup.inline_keyboard) && replyMarkup.inline_keyboard.length
+      ? nav.ensureBack(replyMarkup)
+      : { inline_keyboard: nav.backRow() };
+    nav.pushView(chatId, { kind: 'snapshot', text, replyMarkup: markup, messageId: editMessageId });
+    await editHtml(chatId, editMessageId, text, markup);
     return;
   }
   await sendHtml(chatId, { text, reply_markup: replyMarkup });
@@ -3906,7 +4042,7 @@ async function handleUserbotCommand(chatId, userId, args) {
     lines.push('برای ورود، دکمه‌ی «ورود از داخل چت» را بزن و شماره موبایل را بفرست؛ بعد کد پیامکی و اگر لازم شد رمز دومرحله‌ای.');
     await sendHtml(chatId, {
       text: lines.join('\n'),
-      reply_markup: { inline_keyboard: [[btn(UI_TEXT.buttons.userbotLogin, 'userbot:login'), btn(UI_TEXT.buttons.installTools, 'userbot:install')]] },
+      reply_markup: nav.ensureBack({ inline_keyboard: [[btn(UI_TEXT.buttons.userbotLogin, 'userbot:login'), btn(UI_TEXT.buttons.installTools, 'userbot:install')]] }),
     });
     return;
   }
@@ -3915,7 +4051,7 @@ async function handleUserbotCommand(chatId, userId, args) {
   lines.push('سایدکار تلگرام (MCP): با /mcp کار می‌کند — گفت‌وگوها، تاریخچه، اطلاعات چت، پیام و دکمه.');
   await sendHtml(chatId, {
     text: lines.join('\n'),
-    reply_markup: { inline_keyboard: [[btn('▣ وضعیت سایدکار', 'mcp:status'), btn('▣ گفت‌وگوها', 'mcp:dialogs')]] },
+    reply_markup: nav.ensureBack({ inline_keyboard: [[btn('▣ وضعیت سایدکار', 'mcp:status'), btn('▣ گفت‌وگوها', 'mcp:dialogs')]] }),
   });
 }
 
@@ -4575,7 +4711,10 @@ async function handleCallbackQuery(cb) {
   // Back / Home). New message only when a step genuinely needs one.
   if (parts[0] === 'menu') {
     const key = parts[1];
-    if (key === 'back') { await panelBack(chatId, msg.message_id, userId); return; }
+    // v6.4: menu:back is the old Back callback (cached keyboards) —
+    // same behavior as nav:back (pop on the panel message, peek
+    // elsewhere). Both go through navBack.
+    if (key === 'back') { await navBack(chatId, msg.message_id, userId); return; }
     if (key === 'home') { await panelHome(chatId, msg.message_id, userId); return; }
     if (key === 'new') {
       clearUserContext(userId);
@@ -4583,6 +4722,7 @@ async function handleCallbackQuery(cb) {
       lastGame.delete(userId);
       for (const k of [...lastMovieSearch.keys()]) if (k.endsWith(`:${userId}`)) lastMovieSearch.delete(k);
       pendingGif.delete(userId);
+      nav.resetToHome(chatId);
       await editHtml(chatId, msg.message_id, UI_TEXT.newChatDone, mainMenuKeyboard());
       return;
     }
@@ -4593,6 +4733,15 @@ async function handleCallbackQuery(cb) {
       return;
     }
     await showPanel(chatId, msg.message_id, key, userId);
+    return;
+  }
+  // v6.4 Back: nav:back pops the stack on the panel message and
+  // peeks (no pop) on any other message; nav:back:task:<id> stops
+  // that task first so a ticking status edit never fights the Back
+  // render. Always edits the SAME message — never a new one.
+  if (parts[0] === 'nav' && parts[1] === 'back') {
+    if (parts[2] === 'task' && parts[3]) cancelTaskById(parts[3], userId, { silent: true });
+    await navBack(chatId, msg.message_id, userId);
     return;
   }
   // Batch K port — grouped help sections (help:sec:<key>): edit the
@@ -4850,7 +4999,7 @@ async function handleCallbackQuery(cb) {
       awaitingEdit.set(userId, parts[1]);
       await editHtml(p.chatId, p.messageId,
         'متن درست را بفرست؛ کارت تایید دوباره ساخته می‌شود.',
-        { inline_keyboard: [[{ text: UI_TEXT.buttons.cancel, callback_data: `confirm:${parts[1]}:no` }]] });
+        nav.ensureBack({ inline_keyboard: [[{ text: UI_TEXT.buttons.cancel, callback_data: `confirm:${parts[1]}:no` }]] }));
       return;
     }
     pendingActions.delete(parts[1]);
@@ -5028,6 +5177,35 @@ async function geminiStreamBody(messages, signal, model, opts = {}) {
     }
   }
   throw lastErr;
+}
+
+// v6.4: non-Gemini fallback for the chat path — tried ONLY after every
+// Gemini lane in geminiStreamBody has failed. Order: TokenRouter (the
+// user's picked fallback) → Groq → OpenRouter (aifallback) → Pollinations
+// (no key, last resort). Returns { ok, text, lane, tried } or
+// { ok:false, tried, lanesConfigured } naming each lane and its failure
+// — never an invented answer.
+async function tryFallbackLanes(messages, opts = {}) {
+  const tried = [];
+  const timeoutMs = opts.timeoutMs || 45000;
+  const lanesConfigured = aifallback.providers().length > 0;
+  try {
+    const fb = await aifallback.aiTextFallback(messages, { timeoutMs });
+    if (fb.ok) return { ok: true, text: fb.text, lane: fb.provider, tried, lanesConfigured };
+    if (fb.tried && fb.tried.length) fb.tried.forEach((e) => tried.push(e));
+    else if (fb.missingKeys) tried.push('مسیر جایگزین تنظیم نشده (کلید نیست)');
+    else if (fb.error) tried.push(fb.error);
+  } catch (err) {
+    tried.push(`مسیر جایگزین خطا داد: ${String(err.message || err).slice(0, 120)}`);
+  }
+  try {
+    const poll = await aiMod.pollinationsText(messages, { timeoutMs: Math.min(timeoutMs, 60000) });
+    if (poll.ok) return { ok: true, text: poll.text, lane: 'pollinations', tried, lanesConfigured };
+    tried.push(`Pollinations: ${poll.error}`);
+  } catch (err) {
+    tried.push(`Pollinations: ${String(err.message || err).slice(0, 120)}`);
+  }
+  return { ok: false, tried, lanesConfigured };
 }
 
 // Read an SSE stream, calling onText(delta) for each content chunk.
@@ -5585,7 +5763,9 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
   };
   let answer = '';
   // v5 anti-fake: which real tools ran in this turn (explicit opt
-  // wins; otherwise drain the per-turn tracker).
+  // wins; otherwise drain the per-turn tracker). Declared BEFORE the
+  // try so the v6.4 fallback path in the catch can apply the same
+  // anti-fake flag to a fallback answer.
   const toolsUsed = Array.isArray(opts.toolsUsed) ? opts.toolsUsed : takeTurnTools(userId);
   try {
     // Batch K port: surface the retry-backoff line in the status
@@ -5674,6 +5854,42 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
       return '';
     }
     console.log('[mini-hermes] AI failed:', err.message);
+    // v6.4: Gemini exhausted — try the non-Gemini lanes BEFORE telling
+    // the user the quota is gone. A real fallback answer is delivered
+    // as the answer (same anti-fake flag, proposal detection, give-up
+    // guard, formatting and buttons as a normal reply) and returned
+    // so the caller records the turn in history like a normal answer.
+    const fb = await tryFallbackLanes(messages, { timeoutMs: 45000 });
+    if (fb.ok) {
+      console.log('[mini-hermes] AI answered via fallback lane:', fb.lane);
+      const fbUserText = lastUserTextOf(messages);
+      const fbFlagged = work.flagUnverifiedClaims(fb.text, toolsUsed, work.askedForFileAction(fbUserText));
+      let fbOut = fbFlagged;
+      let fbKeyboard;
+      if (!opts.noQuickActions) {
+        const fbProposal = buttons.detectProposal(fbFlagged, fbUserText);
+        if (fbProposal) {
+          const pid = registerPendingAction({
+            kind: fbProposal.kind, userId, chatId, messageId, expire: 'strip',
+            prompt: fbProposal.prompt, genre: fbProposal.genre, title: fbProposal.title,
+          });
+          fbKeyboard = contextualKeyboard({ proposalId: pid });
+        } else {
+          fbKeyboard = contextualKeyboard({ text: fbFlagged, userText: fbUserText });
+        }
+      }
+      if (movies.isGiveUpAnswer(fbOut)) {
+        const specific = specificQuestionFor(userId, chatId, fbUserText);
+        if (specific) fbOut = specific;
+      }
+      const fbFinal = formatFinalAnswer(fbOut);
+      try {
+        await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: fbFinal, parse_mode: 'HTML', ...(fbKeyboard ? { reply_markup: fbKeyboard } : {}) });
+      } catch (editErr) {
+        await editPlain(stripHtmlTags(fbOut));
+      }
+      return fbOut;
+    }
     // v5: an exhausted AI call means the probed primary may have gone
     // stale (overload moves during the day) — re-probe in the background,
     // at most once per 30 minutes (5 when NO model is live at all, so
@@ -5690,22 +5906,28 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     // it carries the underlying reason with it.
     const kind = heal.classifyError(err).kind;
     // v5: diagnose the exhausted failure for real (every model x key
-    // lane already tried) and record it — /status shows the summary.
+    // lane already tried, plus the v6.4 fallback lanes) and record it
+    // — /status shows the summary.
     heal.recordDiagnosis(
-      [{ step: 'تماس با هوش مصنوعی (همهٔ مدل‌ها و کلیدها)', ok: false, detail: (err.message || kind).slice(0, 200) }],
+      [{ step: 'تماس با هوش مصنوعی (همهٔ مدل‌ها و کلیدها + مسیرهای جایگزین)', ok: false, detail: ((err.message || kind) + (fb.tried.length ? ' | جایگزین: ' + fb.tried.join('؛ ') : '')).slice(0, 200) }],
       kind === 'ai-auth'
         ? 'یک کلید تازهٔ هوش مصنوعی لازم است.'
         : kind === 'ai-429'
           ? 'چند دقیقه صبر کن و پیامت را دوباره بفرست.'
           : 'پیامت را دوباره بفرست؛ اگر باز هم نشد، بگو چه کار می‌خواستی بکنی.',
     );
-    const text = m.includes('429') || kind === 'ai-429' ? UI_TEXT.quotaExhausted
+    // v6.4: the quota/server-error text names what the fallback tried,
+    // and picks the no-fallback wording when no fallback lane was even
+    // configured — never pretend TokenRouter was tried when it was not.
+    const triedNote = fb.tried.length ? `\nامتحان‌شده: ${fb.tried.join('؛ ')}` : '';
+    const text = m.includes('429') || kind === 'ai-429'
+      ? (fb.lanesConfigured ? UI_TEXT.quotaExhausted : UI_TEXT.quotaExhaustedNoFallback) + triedNote
       : (m.includes('401') || m.includes('403')) || kind === 'ai-auth' ? UI_TEXT.keysInvalid
       : m.includes('GEMINI_API_KEY is not set') ? UI_TEXT.keysMissing
-      : kind === 'ai-500' ? UI_TEXT.aiServerError(m.replace(/^(Gemini|Kiwi) HTTP /, 'HTTP '))
+      : kind === 'ai-500' ? UI_TEXT.aiServerError(m.replace(/^(Gemini|Kiwi) HTTP /, 'HTTP ')) + triedNote
       : kind === 'timeout' || kind === 'network' ? UI_TEXT.aiNetworkError
       : `${ERROR_LINE}\nعلت: ${escapeHtml(m.slice(0, 200))}`;
-    await editHtml(chatId, messageId, text, { inline_keyboard: [[btn(UI_TEXT.buttons.retry, 'retry:ai')], [btn(UI_TEXT.buttons.cancel, 'dismiss')]] });
+    await editHtml(chatId, messageId, text, nav.ensureBackAndClose({ inline_keyboard: [[btn(UI_TEXT.buttons.retry, 'retry:ai')], [btn(UI_TEXT.buttons.cancel, 'dismiss')]] }));
     return '';
   } finally {
     clearInterval(phaseTimer);
@@ -6318,6 +6540,16 @@ async function handleInlineQuery(q) {
     }
   } catch (err) {
     console.log('[mini-hermes] inline AI failed:', err.message);
+    // v6.4: Gemini down in inline mode too — one short fallback try
+    // (TokenRouter first). Best-effort; the empty-result path below
+    // stands if it fails.
+    try {
+      const fb = await tryFallbackLanes([
+        { role: 'system', content: system },
+        { role: 'user', content: question },
+      ], { timeoutMs: 12000 });
+      if (fb.ok) answer = fb.text;
+    } catch { /* empty-result path below stands */ }
   } finally { clearTimeout(timer); }
   if (!answer.trim()) {
     await tg('answerInlineQuery', {
@@ -7342,6 +7574,9 @@ process.on('SIGINT', shutdown);
   // v5: probe the brain BEFORE serving — up to 60 s; polling starts after,
   // so messages sent during the probe queue on Telegram and are not lost.
   try { await probeModels(); } catch (err) { console.log('[mini-hermes] model probe crashed:', err.message); }
+  // v6.4: probe the fallback lanes too (TokenRouter first) — best-effort,
+  // never blocks serving; /status shows the live fallback via modelProbeLine().
+  try { await probeFallbackLanes(); } catch (err) { console.log('[mini-hermes] fallback probe crashed:', err.message); }
   // v6.1: if the startup probe found NO live model, keep re-probing in
   // the background (every 5 min) until one answers — the next AI call
   // then uses a live primary instead of hanging on dead lanes. The
@@ -7358,8 +7593,9 @@ process.on('SIGINT', shutdown);
     reprobeTimer.unref();
   }
   // v5: re-probe every 6 h — model overload moves during the day and a
-  // boot-time verdict goes stale. Never per message.
-  setInterval(() => { probeModels().catch((e) => console.log('[mini-hermes] scheduled re-probe failed:', e.message)); }, 6 * 60 * 60 * 1000).unref();
+  // boot-time verdict goes stale. Never per message. The fallback lanes
+  // re-probe on the same tick (v6.4).
+  setInterval(() => { probeModels().catch((e) => console.log('[mini-hermes] scheduled re-probe failed:', e.message)); probeFallbackLanes().catch((e) => console.log('[mini-hermes] scheduled fallback re-probe failed:', e.message)); }, 6 * 60 * 60 * 1000).unref();
   quota.startSession();
   setInterval(() => quota.heartbeat(), quota.HEARTBEAT_MS).unref();
   // Re-arm reminders + watchers saved from the previous run (they only

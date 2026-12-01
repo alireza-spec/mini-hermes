@@ -245,6 +245,14 @@ const stub = http.createServer(async (req, res) => {
     catch { res.end(Buffer.alloc(1024, 0)); }
     return;
   }
+  if (req.url.startsWith('/poll/') && req.method === 'GET') {
+    // v6.4: Pollinations last-resort lane (ai.js / server.js
+    // tryFallbackLanes) points at the stub — it fails here so the
+    // Gemini-429/500 checks still end at the honest error line.
+    res.writeHead(500, { 'content-type': 'text/plain' });
+    res.end('pollinations down (stub)');
+    return;
+  }
   if (req.url === '/gemini/chat/completions' && req.method === 'POST') {
     const body = await readJson(req);
     calls.completions += 1;
@@ -594,6 +602,11 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       CODESPACE_DAILY_HOURS: '2',
       TELEGRAM_API_BASE: `http://127.0.0.1:${STUB_PORT}`,
       GEMINI_BASE_URL: `http://127.0.0.1:${STUB_PORT}/gemini`,
+      // v6.4: the Pollinations last-resort lane points at the stub so
+      // the Gemini-429/500 checks end at the honest error line instead
+      // of a real network answer. TokenRouter stays UNSET here on
+      // purpose — the fallback must be unconfigured for those checks.
+      POLL_TEXT_BASE: `http://127.0.0.1:${STUB_PORT}/poll`,
       // v3: live/knowledge tools point at the stub; browser + stream mocked.
       BROWSER_DRIVER: 'mock',
       STREAM_MOCK: '1',
@@ -1008,14 +1021,16 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     await waitForQuiet();
 
     // Gemini 429 -> honest quota notice naming the alternative
+    // (v6.4: the fallback was tried first — with no TokenRouter key in
+    // this env it must say the lane is not configured, by name).
     failGemini = true;
     failGeminiStatus = 429;
     const sendsBefore429 = calls.sendMessage.length;
     enqueueUpdate(groupMsg(43, '@testbot سهمیه'));
     const gotQuota = await waitFor(() =>
-      calls.editMessageText.some((c) => (c.text || '').includes('سهمیه')),
+      calls.editMessageText.some((c) => (c.text || '').includes('سهمیه') && (c.text || '').includes('TokenRouter')),
       8000);
-    check('Gemini 429 -> honest quota notice naming the alternative',
+    check('Gemini 429 -> honest quota notice naming TokenRouter as missing',
       calls.sendMessage.length > sendsBefore429 && gotQuota);
     failGemini = false;
     failGeminiStatus = 500;

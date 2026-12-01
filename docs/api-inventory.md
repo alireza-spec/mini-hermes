@@ -70,7 +70,8 @@ key is not the gate; the write is.
 | API / endpoint | Key? | Status | Gate | Notes |
 |---|---|---|---|---|
 | Gemini OpenAI-compat `generativelanguage.googleapis.com/v1beta/openai/chat/completions` (`ai.js`, `server.js`) — models `gemini-3.8-flash`, `3.5-flash`, `3-flash-preview`, `3.5-flash-lite` | Yes — `GEMINI_API_KEY`, `GEMINI_API_KEY_2` | **wired** | READ | `gemini-2.5-flash` is 404-dead, never a lane. Startup probe picks the strongest answering model; lite is last. |
-| Pollinations text `text.pollinations.ai/<prompt>` (`ai.js` last-resort lane) | No | **wired** | READ | Only after every Gemini lane exhausts. Plain text only, no vision/tools. Proven 200 from this VM 2026-12-01. |
+| Pollinations text `text.pollinations.ai/<prompt>` (`ai.js` last-resort lane) | No | **wired** | READ | Only after every Gemini lane AND every aifallback lane exhausts. Plain text only, no vision/tools. Proven 200 from this VM 2026-12-01. |
+| TokenRouter `api.tokenrouter.com/v1/chat/completions` (`aifallback.js`, **wired 2026-12-02**) — model `deepseek/deepseek-v4.1-flash-1017-free` (free DeepSeek lane) | Yes — `TOKENROUTER_API_KEY` | **wired** | READ | The user's picked fallback lane (2026-12-02): tried after every Gemini lane, before Groq/OpenRouter/Pollinations — in `ai.js` `aiText()` AND the `server.js` chat path (`tryFallbackLanes`). Key in Codespaces secrets (from Soma's Saved Messages 27 Nov 2026). OpenAI-compat shape; stub-fetch suite `test/v6.4-tokenrouter.js`. |
 | Groq `api.groq.com/openai/v1/chat/completions` (`aifallback.js`, **new v6.4**) — model `llama-3.3-70b-versatile` (default, `GROQ_MODEL` overrides) | Yes — `GROQ_API_KEY` (free, console.groq.com/keys) | **pending** (client wired, key missing) | READ | OpenAI-compat shape verified from docs 2026-12-02. Called only from `translate.js` today; global router wiring is reconcile-time. |
 | OpenRouter `openrouter.ai/api/v1/chat/completions` (`aifallback.js`, **new v6.4**) | Yes — `OPENROUTER_API_KEY` + `OPENROUTER_MODEL` | **pending** (client wired, key + model missing) | READ | No hardcoded default model — ids rotate; the lane is skipped with an honest "model not set" until `OPENROUTER_MODEL` names one from openrouter.ai/models. |
 | Inception / Mercury (`mercury-3` on the subtitle bot; original Hermes lane) | Yes — `INCEPTION_API_KEY` | **pending** (no client) | READ | Worked on the original box, but base URL + model id were NOT verifiable from this VM — no client was guessed. Confirm from the original Hermes config at recovery. |
@@ -252,6 +253,8 @@ name, no money is spent to obtain a key (all below are free tiers).
 
 | Env var | Unlocks | Where it goes | Status |
 |---|---|---|---|
+| `TOKENROUTER_API_KEY` | TokenRouter fallback AI lane, `deepseek/deepseek-v4.1-flash-1017-free` (`aifallback.js`) — the picked fallback, tried first after Gemini | Codespaces secrets (stored 2026-12-02, from Soma's Saved Messages 27 Nov 2026) | **wired 2026-12-02** |
+| `TOKENROUTER_MODEL` | Overrides the TokenRouter model (default `deepseek/deepseek-v4.1-flash-1017-free`) | Codespaces secrets (optional) | **wired 2026-12-02** |
 | `DEEPL_API_KEY` | DeepL translation, 500k chars/month free (`translate.js`) | Codespaces secrets; free key from developers.deepl.com (ends `:fx` → free host) | **new v6.4 — client wired** |
 | `GROQ_API_KEY` | Groq fallback AI lane, `llama-3.3-70b-versatile` (`aifallback.js`) | Codespaces secrets; free key from console.groq.com/keys | **new v6.4 — client wired** |
 | `GROQ_MODEL` | Overrides the Groq model (default `llama-3.3-70b-versatile`; fast pick `llama-3.1-8b-instant`) | Codespaces secrets (optional) | **new v6.4** |
@@ -278,7 +281,7 @@ Previously existing key slots (already wired, unchanged by this pass):
 | Module | What it wires | Verified how |
 |---|---|---|
 | `translate.js` (new, 14,202 B) | MyMemory no-key translation (chunked ≤450 B, 429/quota detection) + DeepL client (`DEEPL_API_KEY`) + chain AI → DeepL → MyMemory | Docs-verified shapes (MyMemory `get?q&langpair`, DeepL `/v2/translate` + `DeepL-Auth-Key`); **live from this VM 2026-12-02**: MyMemory HTTP 200 body, `responseStatus: 429` quota warning (shared-IP quota exhausted — shape proven, quota path proven). Stub-fetch suite 20/20. |
-| `aifallback.js` (new, 7,452 B) | Groq + OpenRouter OpenAI-compat fallback lanes (env keys only) | Docs-verified (Groq base + `llama-3.3-70b-versatile`; OpenRouter base, model from env). Stub-fetch suite 20/20. No live key exists — first live call needs a key. |
+| `aifallback.js` (new, 7,452 B) | TokenRouter + Groq + OpenRouter OpenAI-compat fallback lanes (env keys only) — wired into `ai.js` `aiText()` and the `server.js` chat path (`tryFallbackLanes`, after every Gemini lane, before Pollinations) | Docs-verified (TokenRouter base + `deepseek/deepseek-v4.1-flash-1017-free`; Groq base + `llama-3.3-70b-versatile`; OpenRouter base, model from env). Stub-fetch suites `test/test-v6.4-apis.js` + `test/v6.4-tokenrouter.js`. TokenRouter key in Codespaces secrets since 2026-12-02; first live call owed at restart. |
 | `worldtime.js` (new, 8,504 B) | Live world clock: timeapi.io primary, WorldTimeAPI fallback; city→IANA resolution | Docs-verified shapes. **Live from this VM 2026-12-02: BOTH timed out (20 s, 0 bytes)** — lane is unverified live; Intl result is always returned and the live failure is reported separately. Codespace re-probe owed. Stub-fetch suite 20/20. |
 | `holidays.js` (new, 7,732 B) | Nager.Date public holidays (year/country, next, is-holiday, countries) | **Live from this VM 2026-12-02**: US 2026 HTTP 200 with real entries (shape proven); **IR 2026 HTTP 204 empty** (no Iran data — proven, not assumed). Stub-fetch suite 20/20. |
 | `skills.js` (surgical edits only) | `translation-general` → new chain; `time-timezones` → city-name resolution + live lane (Intl kept as base); `occasions-events` → Nager holidays per country; `cinema-news` note records the OMDb/YouTube key slots | `node --check` clean; `test/test-v6.4-apis.js` 20/20; neighbouring suites: `test/v6.3-crypto.js` 44/44, `test/test-v6-skills.js` 79/80 (the 1 fail is pre-existing subtitle-creation/Whisper-not-installed, untouched by this pass). |
@@ -304,8 +307,10 @@ No new installs: all four modules are node built-ins + fetch only
 - **EPG (all iptv-org guides)** — 404/timeout; `getEpg` reports
   plainly, never invents programmes.
 - **No router process** — `ROUTER.md`: no FreeLLMAPI-style router
-  exists; `aifallback.js` is two lanes, not a router. Global fallback
-  wiring is reconcile-time.
+  exists; `aifallback.js` is three lanes, not a router. The chat path
+  + `aiText()` already fall through Gemini → TokenRouter → Groq →
+  OpenRouter → Pollinations; a standalone router process is still
+  reconcile-time.
 - **telegram-mcp / userbot login** — code built, never logged in;
   needs the user (QR/phone + code). No session exists in the repo.
 - **Inception/Mercury + Kimi** — worked on the original box; base

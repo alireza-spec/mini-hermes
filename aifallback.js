@@ -6,13 +6,18 @@
 // or 92 s — the bot has nowhere to go. The original Hermes had 8+
 // lanes behind FreeLLMAPI. This module is NOT a router (ROUTER.md:
 // no router process exists yet, and building one is a bigger job for
-// reconcile time) — it is the two fallback lanes that can be wired
+// reconcile time) — it is the fallback lanes that can be wired
 // WITHOUT a router, in the same OpenAI-compat chat/completions shape
 // ai.js already uses, so any caller can try Gemini first and these
-// after. It is wired today only into translate.js (translation-General
-// chain); the global router wiring is a reconcile-time decision.
+// after.
 //
-// LANES (both verified from docs, 2026-12-02):
+// LANES (TokenRouter first — the user's picked fallback, 2026-12-02):
+//   - TokenRouter: POST https://api.tokenrouter.com/v1/chat/completions,
+//     Bearer TOKENROUTER_API_KEY, model deepseek/deepseek-v4.1-flash-1017-free
+//     (free DeepSeek lane; key in Codespaces secrets as TOKENROUTER_API_KEY,
+//     from Soma's Saved Messages 27 Nov 2026). Wired 2026-12-02 into
+//     ai.js aiText() and the server.js chat path, after every Gemini
+//     lane and before the Pollinations last resort.
 //   - Groq: POST https://api.groq.com/openai/v1/chat/completions,
 //     Bearer GROQ_API_KEY, model GROQ_MODEL (default
 //     llama-3.3-70b-versatile — quality pick; llama-3.1-8b-instant is
@@ -38,12 +43,19 @@
 // No new installs (0 MB): node built-ins + fetch only.
 'use strict';
 
+const TOKENROUTER_BASE = (process.env.AIFALLBACK_TOKENROUTER_BASE || 'https://api.tokenrouter.com/v1').replace(/\/$/, '');
+const TOKENROUTER_MODEL = process.env.TOKENROUTER_MODEL || 'deepseek/deepseek-v4.1-flash-1017-free';
 const GROQ_BASE = (process.env.AIFALLBACK_GROQ_BASE || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
 const OPENROUTER_BASE = (process.env.AIFALLBACK_OPENROUTER_BASE || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
 const GROQ_DEFAULT_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
 function providers() {
   const list = [];
+  // TokenRouter first — the user's picked fallback lane (2026-12-02).
+  const trKey = String(process.env.TOKENROUTER_API_KEY || '').trim();
+  if (trKey) {
+    list.push({ name: 'tokenrouter', base: TOKENROUTER_BASE, key: trKey, model: TOKENROUTER_MODEL });
+  }
   const groqKey = String(process.env.GROQ_API_KEY || '').trim();
   if (groqKey) {
     list.push({ name: 'groq', base: GROQ_BASE, key: groqKey, model: GROQ_DEFAULT_MODEL });
@@ -57,12 +69,20 @@ function providers() {
 }
 
 function keyStatus() {
+  const tr = !!String(process.env.TOKENROUTER_API_KEY || '').trim();
   const groq = !!String(process.env.GROQ_API_KEY || '').trim();
   const orKey = !!String(process.env.OPENROUTER_API_KEY || '').trim();
   const orModel = !!String(process.env.OPENROUTER_MODEL || '').trim();
   return {
     ok: true, kind: 'key-status',
     lanes: [
+      {
+        provider: 'TokenRouter', envVar: 'TOKENROUTER_API_KEY', configured: tr,
+        model: TOKENROUTER_MODEL, modelEnvVar: 'TOKENROUTER_MODEL',
+        hint: tr
+          ? 'کلید TokenRouter تنظیم شده است.'
+          : 'کلید TokenRouter تنظیم نشده — کلید را در Codespaces secrets با نام TOKENROUTER_API_KEY بگذار.',
+      },
       {
         provider: 'Groq', envVar: 'GROQ_API_KEY', configured: groq,
         model: GROQ_DEFAULT_MODEL, modelEnvVar: 'GROQ_MODEL',
@@ -110,19 +130,21 @@ async function callProvider(p, messages, opts = {}) {
   } finally { clearTimeout(timer); }
 }
 
-// Try every configured fallback lane in order (Groq first — fastest).
+// Try every configured fallback lane in order (TokenRouter first —
+// the user's picked fallback — then Groq, then OpenRouter).
 // No lane configured -> { ok:false, missingKeys:true } naming exactly
 // which env vars are missing. A lane that fails is named in `tried`.
 async function aiTextFallback(messages, opts = {}) {
   const lanes = providers();
   if (!lanes.length) {
     const missing = [];
+    if (!String(process.env.TOKENROUTER_API_KEY || '').trim()) missing.push('TOKENROUTER_API_KEY');
     if (!String(process.env.GROQ_API_KEY || '').trim()) missing.push('GROQ_API_KEY');
     if (!String(process.env.OPENROUTER_API_KEY || '').trim()) missing.push('OPENROUTER_API_KEY');
     if (String(process.env.OPENROUTER_API_KEY || '').trim() && !String(process.env.OPENROUTER_MODEL || '').trim()) missing.push('OPENROUTER_MODEL');
     return {
       ok: false, missingKeys: true,
-      error: `هیچ مسیر جایگزین هوش مصنوعی‌ای تنظیم نشده — ${missing.join('، ')} خالی است. کلید را در Codespaces secrets بگذار (Groq رایگان از console.groq.com/keys؛ OpenRouter از openrouter.ai/keys).`,
+      error: `هیچ مسیر جایگزین هوش مصنوعی‌ای تنظیم نشده — ${missing.join('، ')} خالی است. کلید را در Codespaces secrets بگذار (TokenRouter از سیو مسیج سوما؛ Groq رایگان از console.groq.com/keys؛ OpenRouter از openrouter.ai/keys).`,
       missing,
     };
   }
@@ -135,4 +157,4 @@ async function aiTextFallback(messages, opts = {}) {
   return { ok: false, error: `مسیرهای جایگزین هوش مصنوعی جواب ندادند: ${tried.join('؛ ')}`, tried };
 }
 
-module.exports = { providers, keyStatus, callProvider, aiTextFallback, GROQ_BASE, OPENROUTER_BASE, GROQ_DEFAULT_MODEL };
+module.exports = { providers, keyStatus, callProvider, aiTextFallback, TOKENROUTER_BASE, TOKENROUTER_MODEL, GROQ_BASE, OPENROUTER_BASE, GROQ_DEFAULT_MODEL };

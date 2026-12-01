@@ -12,16 +12,17 @@
 // lane is tried before failing. Keys are NEVER logged.
 'use strict';
 
+const aifallback = require('./aifallback'); // v6.4: TokenRouter/Groq/OpenRouter lanes (env keys only)
+
 const LANES = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
 const BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
 // Last-resort text lane (v6.3, beyond the original): Pollinations
 // text API — free, NO key, proven reachable from this VM 2026-12-01
 // (GET https://text.pollinations.ai/pong -> HTTP 200). It is tried
-// ONLY after every Gemini lane exhausts, and only for plain text
-// (no vision, no tools). CosmoX and LLM.kiwi are NOT lanes here —
-// both were probed dead 2026-12-01 (CosmoX probe: no model answer;
-// kiwi: 403 from the codespace network). No key-based provider was
-// added: no new keys exist.
+// ONLY after every Gemini lane AND every aifallback lane exhausts,
+// and only for plain text (no vision, no tools). CosmoX and LLM.kiwi
+// are NOT lanes here — both were probed dead 2026-12-01 (CosmoX probe:
+// no model answer; kiwi: 403 from the codespace network).
 const POLL_TEXT_BASE = (process.env.POLL_TEXT_BASE || 'https://text.pollinations.ai').replace(/\/$/, '');
 
 async function pollinationsText(messages, opts = {}) {
@@ -101,13 +102,23 @@ async function aiText(messages, opts = {}) {
       }
     }
   }
+  // v6.4: non-Gemini fallback lanes (TokenRouter first — the user's
+  // picked fallback — then Groq/OpenRouter) — only after every Gemini
+  // lane exhausts. A real TokenRouter answer beats the weak
+  // Pollinations last resort.
+  const fb = await aifallback.aiTextFallback(messages, { fetchImpl, timeoutMs });
+  if (fb.ok) {
+    return { ok: true, text: fb.text, model: fb.model, keyIndex: 0, lane: fb.provider, fallback: true };
+  }
+  const fbErr = fb.error || '';
   // Last-resort lane: Pollinations text (no key) — only after every
-  // Gemini lane exhausted. A short, honest answer beats silence.
+  // Gemini lane AND every fallback lane exhausted. A short, honest
+  // answer beats silence.
   const poll = await pollinationsText(messages, { fetchImpl, timeoutMs: Math.min(timeoutMs, 60000) });
   if (poll.ok) {
     return { ok: true, text: poll.text, model: 'pollinations-text', keyIndex: 0, lane: 'pollinations', fallback: true };
   }
-  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr} — همه‌ی مسیرها خاموش‌اند (Gemini جواب نداد و مسیر جایگزین Pollinations هم نشد: ${poll.error}).` };
+  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr} — همه‌ی مسیرها خاموش‌اند (Gemini جواب نداد؛ مسیرهای جایگزین هم نشد: ${fbErr}؛ Pollinations هم نشد: ${poll.error}).` };
 }
 
 // Vision lane (v6): one image + one question through the same Gemini
