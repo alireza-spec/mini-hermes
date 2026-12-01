@@ -43,7 +43,14 @@
 //   startRtmpPush reports the exact ffmpeg stderr tail instead of
 //   pretending it worked. The registry tracks real bytes pushed
 //   (parsed from ffmpeg progress lines) — a push is 'live' only
-//   while its ffmpeg process is actually running.
+//   after its first progress line proves bytes are flowing (v6.4
+//   flow gate), and a stall watchdog (watchRtmpPush) flips a push
+//   whose bytes stop moving to 'error' and reports it. Every push
+//   also writes a JSONL log to logs/rtmp-push-<id>.jsonl (v6.4) —
+//   the 2026-12-02 phone test left zero evidence because push state
+//   lived only in memory; the log survives the bot process. The
+//   push has NO time limit: a full -re push runs for the whole file
+//   until the user stops it or the file ends.
 // - Streaming works ONLY while the userbot is logged in AND the
 //   codespace is running. The userbot account must be a member of
 //   the group. Quality is bounded by the codespace's 2-core CPU and
@@ -447,7 +454,12 @@ function buildRtmpArgs(file, probe) {
   const audioCopy = !probe || !probe.hasAudio || FLV_AUDIO_OK.has(String(probe.audioCodec || '').toLowerCase());
   if (hasVideo) {
     if (videoCopy) args.push('-c:v', 'copy');
-    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p');
+    // v6.4: when transcoding, force a 2 s GOP (-g 48 at 24 fps) so a
+    // member joining mid-stream starts within ~2 s instead of waiting
+    // for the next keyframe, and cap the bitrate (1200k) so a 480p
+    // transcode stays inside a plausible codespace uplink. Copy mode
+    // keeps the source keyframes untouched (nothing to force there).
+    else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '48', '-keyint_min', '48', '-sc_threshold', '0', '-maxrate', '1200k', '-bufsize', '2400k');
   }
   if (hasAudio) {
     if (audioCopy) args.push('-c:a', 'copy');
@@ -526,20 +538,118 @@ function _rtmpTail(entry) {
   return entry._scrub ? entry._scrub(tail) : tail;
 }
 
+// --- RTMP push observability + watchdog (v6.4) --------------------------
+// DIAGNOSED GAP #1 (2026-12-02, Rings of Power S03E07 phone test):
+// the push left NO trace. ffmpeg stderr, bytes pushed, state
+// transitions and disconnect errors lived ONLY in the in-memory
+// registry entry (capped 8,192 chars) — when the bot stopped, the
+// registry died with it and nobody could tell whether the RTMP
+// connection was ever accepted, how much was pushed, or why nothing
+// played in the group. Every push now writes a JSONL log to disk
+// (logs/rtmp-push-<id>.jsonl, one line per event) AND a one-line
+// console line per event, so /tmp/mini-hermes.log carries it too.
+// The log NEVER holds the raw ingest URL or key (scrubbed on write);
+// it holds the masked URL, the scrubbed ffmpeg argv, probe result,
+// progress summaries, state transitions and the stderr tail on
+// end/error. A push's evidence survives the bot process.
+// logs/ is gitignored (runtime evidence, never committed).
+const RTMP_LOG_DIR = path.join(__dirname, 'logs');
+const RTMP_STALL_QUIET_MS = 30000; // no bytes pushed for 30 s = stalled
+const RTMP_WATCHDOG_MS = 10000; // stall check interval
+const RTMP_PROGRESS_LOG_MS = 10000; // progress summary every 10 s
+
+function rtmpLogPath(id) {
+  return path.join(RTMP_LOG_DIR, `rtmp-push-${String(id).replace(/[^A-Za-z0-9._-]/g, '_')}.jsonl`);
+}
+
+// rtmpLog(id, event) — append one JSON line { t, ...event } to the
+// push's log file. Never throws: logging must never break a push.
+function rtmpLog(id, event) {
+  try {
+    fs.mkdirSync(RTMP_LOG_DIR, { recursive: true });
+    fs.appendFileSync(rtmpLogPath(id), `${JSON.stringify({ t: new Date().toISOString(), ...event })}\n`);
+  } catch { /* logging is best-effort */ }
+  try {
+    console.log(`[rtmp-push ${id}] ${event.event}${event.error ? `: ${String(event.error).slice(0, 200)}` : ''}${event.bytesPushed ? ` bytes=${event.bytesPushed}` : ''}`);
+  } catch { /* console is best-effort */ }
+}
+
+// rtmpStallState(entry, nowMs) -> 'live' | 'stalled' | 'starting' |
+// 'ended' | 'error'. Pure: a live push whose bytes have not moved
+// for RTMP_STALL_QUIET_MS is stalled. A push that never pushed a
+// byte cannot stall — it is still 'starting' (the flow gate in
+// startRtmpPush kills it instead).
+function rtmpStallState(entry, nowMs, quietMs) {
+  if (!entry) return 'error';
+  if (entry.state !== 'live') return entry.state;
+  const quiet = typeof quietMs === 'number' ? quietMs : RTMP_STALL_QUIET_MS;
+  if ((entry.bytesPushed || 0) > 0 && (nowMs - (entry.updatedAt || entry.startedAt)) > quiet) return 'stalled';
+  return 'live';
+}
+
+function clearRtmpWatchdog(entry) {
+  if (entry && entry._watchdog) {
+    try { clearInterval(entry._watchdog); } catch { /* already cleared */ }
+    entry._watchdog = null;
+  }
+}
+
+// watchRtmpPush(id, opts) — start the stall watchdog for a live
+// push. Every RTMP_WATCHDOG_MS it checks rtmpStallState: on stall it
+// kills the ffmpeg child, flips the registry to 'error' with an
+// honest message, logs the stall and calls opts.onStall(status)
+// once. The interval is unref'd (it never keeps node alive) and is
+// cleared by stopRtmpPush / the close handler. Returns
+// { ok: true, watching: true } or { ok: false, error }.
+function watchRtmpPush(id, opts = {}) {
+  const entry = rtmpPushes.get(id);
+  if (!entry) return { ok: false, error: `پخش فعالی با این شناسه نیست: ${id}` };
+  if (entry._watchdog) return { ok: true, watching: true };
+  const quietMs = typeof opts.quietMs === 'number' ? opts.quietMs : RTMP_STALL_QUIET_MS;
+  const intervalMs = typeof opts.intervalMs === 'number' ? opts.intervalMs : RTMP_WATCHDOG_MS;
+  const onStall = typeof opts.onStall === 'function' ? opts.onStall : null;
+  const timer = setInterval(() => {
+    const st = rtmpStallState(entry, Date.now(), quietMs);
+    if (st === 'stalled') {
+      clearRtmpWatchdog(entry);
+      entry.state = 'error';
+      entry.error = `پخش زنده قطع شد: ${Math.round(quietMs / 1000)} ثانیه هیچ داده‌ای به تلگرام نرفت (آخرین بایت‌های فرستاده‌شده: ${entry.bytesPushed || 0}، زمان پخش‌شده: ${Math.round(entry.pushedSec || 0)} ثانیه).`;
+      rtmpLog(entry.id, { event: 'stall', bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0, error: entry.error });
+      try { if (entry.child && !entry.child.killed) entry.child.kill('SIGTERM'); } catch { /* already gone */ }
+      if (onStall) { try { onStall(rtmpStatus(id)); } catch { /* callback is best-effort */ } }
+      return;
+    }
+    if (st !== 'live') clearRtmpWatchdog(entry); // ended/error: close handler owns the notification
+  }, intervalMs);
+  timer.unref();
+  entry._watchdog = timer;
+  return { ok: true, watching: true };
+}
+
 // startRtmpPush(file, rtmpUrl, opts) -> Promise<{ ok: true, id, state, maskedRtmp, argsNote } |
 //                                              { ok: false, error, maskedRtmp }>
 // Probes the file (ffprobe), builds explicit ffmpeg args (video+audio
 // only, copy when FLV-compatible, transcode otherwise — see
-// buildRtmpArgs), then spawns ffmpeg with NO shell. Waits a settle
-// window (opts.settleMs, default 5000ms — the TLS handshake to an
-// rtmps ingest routinely takes longer than the old 800ms, and a push
-// declared 'live' before the handshake finished was a lie when the
-// handshake then failed): if ffmpeg dies inside it, the failure is
-// reported with the exact ffmpeg stderr tail (last 300 chars); if it
-// is still running, the push is live. ffmpeg progress lines
-// (frame=... size=... time=...) update entry.bytesPushed /
-// entry.pushedSec, so rtmpStatus reports real pushed bytes — a push
-// is never called live without a running process moving bytes.
+// buildRtmpArgs), then spawns ffmpeg with NO shell and NO time limit:
+// a full -re push runs for the whole file (a 68-min episode pushes
+// for 68 min) until the user stops it or the file ends.
+// FLOW GATE (v6.4): the push is 'live' ONLY after ffmpeg's first
+// progress line proves bytes are actually flowing to the ingest
+// (opts.settleMs, default 30000 ms — the rtmps TLS handshake is
+// slow). The old rule ("alive after 5 s = live") announced playback
+// on pushes that had connected but never moved a byte — exactly the
+// 2026-12-02 phone-test failure ("playback started" in chat, nothing
+// in the group). If the process dies inside the window, the failure
+// is reported with the exact ffmpeg stderr tail (last 300 chars);
+// if it stays alive but moves no bytes, the child is killed and the
+// failure says so honestly. ffmpeg progress lines
+// (frame=... size=... time=... speed=...) update entry.bytesPushed /
+// entry.pushedSec / entry.speed, so rtmpStatus reports real pushed
+// bytes and the effective bitrate. Once live, the stall watchdog
+// (watchRtmpPush) keeps watching: a push whose bytes stop moving is
+// flipped to 'error' and reported via opts.onStall; a push that ends
+// (file finished or ffmpeg died) is reported once via opts.onEnd.
+// Every transition is written to the push's disk log (rtmpLog).
 // In mock mode (STREAM_MOCK=1) no ffmpeg is spawned.
 // The full rtmpUrl never appears in the result — only maskedRtmp.
 async function startRtmpPush(file, rtmpUrl, opts = {}) {
@@ -561,7 +671,7 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     if (keyPart.length >= 8) out = out.split(keyPart).join('[key]');
     return out;
   };
-  const entry = { id, file, maskedRtmp: masked, state: 'starting', startedAt: Date.now(), stderr: '', error: '', child: null, bytesPushed: 0, pushedSec: 0, updatedAt: Date.now(), _scrub: scrub };
+  const entry = { id, file, maskedRtmp: masked, state: 'starting', startedAt: Date.now(), stderr: '', error: '', child: null, bytesPushed: 0, pushedSec: 0, speed: null, updatedAt: Date.now(), _scrub: scrub, _flowed: false, _wentLive: false, _endNotified: false, _resolveFlow: null, _lastProgressLogAt: 0, _onStall: typeof opts.onStall === 'function' ? opts.onStall : null, _onEnd: typeof opts.onEnd === 'function' ? opts.onEnd : null };
   rtmpPushes.set(id, entry);
 
   if (isMock()) {
@@ -588,70 +698,147 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
   const ffmpegArgs = [...buildRtmpArgs(file, probe), String(rtmpUrl)];
   const child = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
   entry.child = child;
+  // The 'start' log line: scrubbed argv (never the raw key), probe
+  // result and file size — the first thing a later diagnosis reads.
+  try {
+    const fileBytes = fs.statSync(file).size;
+    rtmpLog(id, { event: 'start', file: path.basename(file), fileBytes, args: scrub(ffmpegArgs.join(' ')), probe: probe ? { videoCodec: probe.videoCodec, audioCodec: probe.audioCodec } : null });
+  } catch { /* logging is best-effort */ }
   child.stderr.on('data', (d) => {
     // Scrub on arrival: the stored tail never holds the key either.
     const line = scrub(d.toString());
     entry.stderr += line;
     if (entry.stderr.length > 8192) entry.stderr = entry.stderr.slice(-8192);
-    // Progress lines: "frame=  207 ... size=     148KiB time=00:00:08.52 ..."
+    // Progress lines: "frame=  207 ... size=     148KiB time=00:00:08.52 bitrate= 586.0kbits/s speed=1.02x"
     const sizeM = line.match(/size=\s*(\d+)KiB/);
     const timeM = line.match(/time=(\d+):(\d+):([\d.]+)/);
+    const speedM = line.match(/speed=\s*([\d.]+)x/);
     if (sizeM) entry.bytesPushed = parseInt(sizeM[1], 10) * 1024;
     if (timeM) entry.pushedSec = parseInt(timeM[1], 10) * 3600 + parseInt(timeM[2], 10) * 60 + parseFloat(timeM[3]);
-    if (sizeM || timeM) entry.updatedAt = Date.now();
+    if (speedM) entry.speed = parseFloat(speedM[1]);
+    if (sizeM || timeM) {
+      entry.updatedAt = Date.now();
+      // First bytes flowing = the flow gate opens (see the settle
+      // below): 'live' is declared on this, never on mere aliveness.
+      if (!entry._flowed && (entry.bytesPushed || 0) > 0) {
+        entry._flowed = true;
+        if (entry._resolveFlow) entry._resolveFlow();
+      }
+      // Progress summary to the disk log, at most every 10 s — the
+      // raw progress lines (every ~0.5 s) would drown the log.
+      if (Date.now() - (entry._lastProgressLogAt || 0) >= RTMP_PROGRESS_LOG_MS) {
+        entry._lastProgressLogAt = Date.now();
+        rtmpLog(id, { event: 'progress', bytesPushed: entry.bytesPushed, pushedSec: entry.pushedSec, speed: entry.speed, effectiveKbps: rtmpEffectiveKbps(entry) });
+      }
+    }
   });
   // Persistent close handler: a push that dies after going live
   // becomes 'error' with the ffmpeg stderr tail (unless it was
   // stopped deliberately, in which case state is already 'ended').
+  // A push that died BEFORE going live is recorded here but NOT
+  // logged or notified — startRtmpPush's settle branch owns that
+  // report (its return value), so nothing is said twice. A push
+  // that had gone live logs its end once and reports it once via
+  // opts.onEnd.
   child.on('close', (code) => {
+    clearRtmpWatchdog(entry);
     if (entry.state === 'ended') return;
+    // v6.4: the watchdog / flow-gate timeout already recorded this
+    // failure (state 'error' + log + notification) before killing the
+    // child — a killed child exits 0 on SIGTERM, and without this
+    // guard the close handler would overwrite 'error' with 'ended'
+    // and log a misleading 'end'.
+    if (entry.state === 'error') return;
+    if (!entry._wentLive) {
+      if (code === 0) entry.state = 'ended';
+      else {
+        entry.state = 'error';
+        if (!entry.error) entry.error = _rtmpTail(entry) || `ffmpeg با کد ${code} تمام شد.`;
+      }
+      return;
+    }
     if (code === 0) {
       entry.state = 'ended';
+      rtmpLog(id, { event: 'end', bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0, wallSec: Math.round((Date.now() - entry.startedAt) / 1000) });
     } else {
       entry.state = 'error';
       entry.error = _rtmpTail(entry) || `ffmpeg با کد ${code} تمام شد.`;
+      rtmpLog(id, { event: 'error', bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0, error: entry.error });
+    }
+    if (!entry._endNotified && entry._onEnd) {
+      entry._endNotified = true;
+      try { entry._onEnd(rtmpStatus(id)); } catch { /* callback is best-effort */ }
     }
   });
   child.on('error', (err) => {
+    clearRtmpWatchdog(entry);
     if (entry.state === 'ended') return;
     entry.state = 'error';
-    entry.error = `ffmpeg اجرا نشد: ${err.message}`;
+    if (!entry.error) entry.error = `ffmpeg اجرا نشد: ${err.message}`;
   });
 
-  const settleMs = typeof opts.settleMs === 'number' ? opts.settleMs : 5000;
+  // v6.4 FLOW GATE: 'live' only after the first progress line proves
+  // bytes are flowing. settleMs is the MAX WAIT for those first
+  // bytes (default 30 s — the rtmps TLS handshake is slow). Dying
+  // inside the window reports the exact stderr tail; staying alive
+  // with zero bytes is killed and reported honestly — never announced
+  // as started.
+  const settleMs = typeof opts.settleMs === 'number' ? opts.settleMs : 30000;
   const outcome = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ settled: true }), settleMs);
-    child.once('close', (code) => { clearTimeout(timer); resolve({ settled: false, code }); });
-    child.once('error', (err) => { clearTimeout(timer); resolve({ settled: false, error: err }); });
+    const timer = setTimeout(() => resolve({ settled: false, timeout: true }), settleMs);
+    const done = (v) => { clearTimeout(timer); resolve(v); };
+    entry._resolveFlow = () => done({ settled: true });
+    child.once('close', (code) => done({ settled: false, code }));
+    child.once('error', (err) => done({ settled: false, error: err }));
   });
+  entry._resolveFlow = null;
   if (!outcome.settled) {
     if (outcome.error) {
       entry.state = 'error';
-      entry.error = `ffmpeg اجرا نشد: ${outcome.error.message}`;
+      if (!entry.error) entry.error = `ffmpeg اجرا نشد: ${outcome.error.message}`;
+      rtmpLog(id, { event: 'error', error: entry.error });
+      return { ok: false, error: entry.error, maskedRtmp: masked };
+    }
+    if (outcome.timeout) {
+      entry.state = 'error';
+      entry.error = `به پخش زنده وصل شدم ولی در ${Math.round(settleMs / 1000)} ثانیه هیچ داده‌ای به تلگرام نرفت — یا کلید پخش زنده قبول نشد یا مسیر شبکه داده نمی‌رساند. پخش را متوقف کردم.`;
+      rtmpLog(id, { event: 'error', error: entry.error, stderrTail: _rtmpTail(entry) });
+      try { child.kill('SIGTERM'); } catch { /* already gone */ }
+      setTimeout(() => {
+        try { if (!child.killed) child.kill('SIGKILL'); } catch { /* already gone */ }
+      }, 3000).unref();
       return { ok: false, error: entry.error, maskedRtmp: masked };
     }
     if (outcome.code === 0) {
       entry.state = 'ended';
+      rtmpLog(id, { event: 'end', bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0 });
       return { ok: true, id, state: 'ended', maskedRtmp: masked };
     }
     entry.state = 'error';
     entry.error = _rtmpTail(entry) || `ffmpeg با کد ${outcome.code} تمام شد.`;
+    rtmpLog(id, { event: 'error', error: entry.error });
     return { ok: false, error: entry.error, maskedRtmp: masked };
   }
   entry.state = 'live';
+  entry._wentLive = true;
+  rtmpLog(id, { event: 'live', msToFirstBytes: Date.now() - entry.startedAt, bytesPushed: entry.bytesPushed, pushedSec: entry.pushedSec, speed: entry.speed });
+  watchRtmpPush(id, { onStall: entry._onStall, quietMs: opts.quietMs, intervalMs: opts.watchdogMs });
   return { ok: true, id, state: 'live', maskedRtmp: masked, argsNote };
 }
 
 // stopRtmpPush(id) -> { ok, state } — SIGTERM, then SIGKILL after 3s
 // if the process is still alive. A stopped or already-failed push
-// just reports its current state.
+// just reports its current state. Stopping clears the watchdog and
+// logs the stop (bytes pushed so far) to the push's disk log.
 function stopRtmpPush(id) {
   const entry = rtmpPushes.get(id);
   if (!entry) return { ok: false, error: `پخش فعالی با این شناسه نیست: ${id}` };
+  clearRtmpWatchdog(entry);
   if (entry.state === 'ended' || entry.state === 'error') {
     return { ok: true, id, state: entry.state };
   }
   entry.state = 'ended';
+  rtmpLog(id, { event: 'stop', bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0, wallSec: Math.round((Date.now() - entry.startedAt) / 1000) });
   const child = entry.child;
   if (child && !child.killed) {
     try { child.kill('SIGTERM'); } catch { /* already gone */ }
@@ -662,14 +849,26 @@ function stopRtmpPush(id) {
   return { ok: true, id, state: 'ended' };
 }
 
+// rtmpEffectiveKbps(entry) — bytes pushed so far over wall-clock
+// seconds since the push started. The honest throughput number: a
+// 480p file needs ~600 kbps; far below that and the ingest starves.
+function rtmpEffectiveKbps(entry) {
+  const elapsedSec = Math.max(1, (Date.now() - (entry.startedAt || Date.now())) / 1000);
+  return Math.round(((entry.bytesPushed || 0) * 8 / elapsedSec / 1000) * 10) / 10;
+}
+
 // rtmpStatus(id) -> { ok: true, id, state, startedAt, maskedRtmp,
-//   bytesPushed, pushedSec [, error] } | { ok: false, error }
+//   bytesPushed, pushedSec, speed, effectiveKbps, logPath [, error] } |
+//   { ok: false, error }
 // bytesPushed/pushedSec come from real ffmpeg progress lines (0
-// until the first progress line arrives, or in mock mode).
+// until the first progress line arrives, or in mock mode). speed is
+// ffmpeg's own speed= (1.0 = realtime; far below 1.0 = the push is
+// falling behind the file). logPath is the push's disk log — the
+// evidence for any later diagnosis.
 function rtmpStatus(id) {
   const entry = rtmpPushes.get(id);
   if (!entry) return { ok: false, error: `پخش فعالی با این شناسه نیست: ${id}` };
-  const out = { ok: true, id, state: entry.state, startedAt: entry.startedAt, maskedRtmp: entry.maskedRtmp, bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0 };
+  const out = { ok: true, id, state: entry.state, startedAt: entry.startedAt, maskedRtmp: entry.maskedRtmp, bytesPushed: entry.bytesPushed || 0, pushedSec: entry.pushedSec || 0, speed: entry.speed ?? null, effectiveKbps: rtmpEffectiveKbps(entry), logPath: rtmpLogPath(id) };
   if (entry.state === 'error' && entry.error) out.error = entry.error;
   return out;
 }
@@ -797,4 +996,4 @@ function startStreamDaemon(opts = {}) {
   };
 }
 
-module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS, probeMediaFile, buildRtmpArgs, rememberStreamPart, pendingStreamPart, rtmpStatusLine, STREAM_PART_TTL_MS };
+module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS, probeMediaFile, buildRtmpArgs, rememberStreamPart, pendingStreamPart, rtmpStatusLine, STREAM_PART_TTL_MS, watchRtmpPush, rtmpStallState, rtmpLog, rtmpLogPath, rtmpEffectiveKbps, RTMP_STALL_QUIET_MS, RTMP_WATCHDOG_MS, RTMP_PROGRESS_LOG_MS };

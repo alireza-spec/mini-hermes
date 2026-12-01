@@ -138,11 +138,17 @@ ALL modules/sections/tools/capabilities. v6 is that version.
    remembered the first half. `stream.js` now pairs halves across
    messages per chat (30 min), probes the file with ffprobe and
    transcodes non-FLV streams to h264/aac, and a push is "live"
-   only while its ffmpeg process runs (5 s settle, bytes pushed
-   tracked). Proven with a real 10 s push to the user's rtmps key:
-   118,231 bytes reached the ingest with server acks. The panel no
-   longer blames the userbot for RTMP (it needs no login), and the
-   voice-chat path's stale login cache is fixed.
+   only after its first progress line proves bytes are flowing to
+   the ingest (v6.4 flow gate, 30 s max wait — the old "alive after
+   5 s = live" announced playback on pushes that never moved a
+   byte). A stall watchdog flips a push whose bytes stop moving to
+   "error" and tells the user, and every push writes a JSONL log to
+   logs/rtmp-push-<id>.jsonl — the 2026-12-02 phone test left zero
+   evidence because push state lived only in memory. Proven with a
+   real 10 s push to the user's rtmps key: 118,231 bytes reached the
+   ingest with server acks. The panel no longer blames the userbot
+   for RTMP (it needs no login), and the voice-chat path's stale
+   login cache is fixed.
 3. **Installs work: vendored wheels + in-chat install.** The
    codespace egress proxy breaks pypi.org, which is why
    `/userbot` install and python-pptx always failed. `vendor/`

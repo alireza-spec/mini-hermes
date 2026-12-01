@@ -22,6 +22,10 @@ watchlist.local.json
 crypto-portfolio.local.json
 userbot/stream-state.json
 userbot/stream.sock
+# v6.4: RTMP push evidence logs (logs/rtmp-push-*.jsonl) — runtime
+# diagnosis, never committed. The stream key is scrubbed in them,
+# but they are local-only all the same.
+logs/
 .demucs-probe/
 node_modules/
 .mini-hermes-tools/

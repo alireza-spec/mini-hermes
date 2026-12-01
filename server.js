@@ -1473,7 +1473,7 @@ function toolsKeyboard() {
 // long answer, progress panel).
 // ---------------------------------------------------------------------------
 // v6.4: navigation state lives in nav.js (per-chat view stack +
-// panel message id). panelStacks is gone — see showPanel/panelBack.
+// per-chat navigation stack. The old Map is gone — see showPanel/panelBack.
 
 function panelScreen(key, chatId, userId) {
   const b = UI_TEXT.buttons;
@@ -1533,7 +1533,7 @@ function panelScreen(key, chatId, userId) {
 
 // v6.4: the navigation stack lives in nav.js now (views are
 // descriptors: panel keys re-rendered live, snapshots for command
-// answers). panelStacks is gone — same behavior, wider coverage:
+// answers). The old Map is gone — same behavior, wider coverage:
 // showPanel pushes, Back pops, Home resets. The panel message id is
 // tracked so Back on any OTHER message never pops (it peeks instead).
 async function showPanel(chatId, messageId, key, userId) {
@@ -6674,15 +6674,24 @@ async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
     return;
   }
   const sizeMb = (dl.bytes || fs.statSync(dl.out).size || 0) / 1048576;
+  const title = path.basename(dl.out);
   await editStatus(`► پخش زنده — فایل دانلود شد (${sizeMb.toFixed(1)} مگابایت)، در حال اتصال به پخش زنده…\n<code>${escapeHtml(masked)}</code>`);
-  const push = await streamMod.startRtmpPush(dl.out, rtmpUrl);
+  // v6.4: the push reports its own death. A push that stalls (no
+  // bytes for 30 s) or ends (file finished / ffmpeg died) edits this
+  // same status message — the user is told, instead of the message
+  // saying "in progress" forever while nothing plays.
+  const push = await streamMod.startRtmpPush(dl.out, rtmpUrl, {
+    onStall: (st) => editStatus(`► پخش زنده قطع شد — ${escapeHtml(st.error || 'داده‌ای به تلگرام نمی‌رسد.')}\nفایل: <code>${escapeHtml(title)}</code>`, streamKeyboard()),
+    onEnd: (st) => editStatus(st.state === 'ended'
+      ? `► پخش زنده تمام شد — فایل به پایان رسید.\nفایل: <code>${escapeHtml(title)}</code>`
+      : `► پخش زنده قطع شد — ${escapeHtml(st.error || 'پخش ناگهان تمام شد.')}\nفایل: <code>${escapeHtml(title)}</code>`, streamKeyboard()),
+  });
   if (!push.ok) {
     await editStatus(`پخش زنده شروع نشد: ${escapeHtml(push.error || '')}\n<code>${escapeHtml(masked)}</code>`);
     return;
   }
-  const title = path.basename(dl.out);
   rtmpPushes.set(chatId, { id: push.id, file: dl.out, title, startedAt: Date.now() });
-  await editStatus(`► پخش زنده شروع شد — در حال پخش است.\nفایل: <code>${escapeHtml(title)}</code> (${sizeMb.toFixed(1)} مگابایت)\nمقصد: <code>${escapeHtml(masked)}</code>\n${escapeHtml(push.argsNote || '')}\nبرای توقف، دکمه‌ی توقف را بزن.`, streamKeyboard());
+  await editStatus(`► پخش زنده شروع شد — در حال پخش است.\nفایل: <code>${escapeHtml(title)}</code> (${sizeMb.toFixed(1)} مگابایت)\nمقصد: <code>${escapeHtml(masked)}</code>\n${escapeHtml(push.argsNote || '')}\nاولین داده‌ها به تلگرام رسید — جریان پخش تایید شد.\nحالا تو گروه وارد «پخش زنده» شو تا ببینی؛ اگر قطع شد همین‌جا خبرت می‌کنم.\nبرای توقف، دکمه‌ی توقف را بزن.`, streamKeyboard());
 }
 
 // v4: a free-text stream request ("اینو استریم کن" + link) either starts
