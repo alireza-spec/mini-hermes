@@ -338,6 +338,57 @@ async function ytdlpInfo(url) {
   } catch { return { ok: false, error: 'خروجی yt-dlp خوانا نبود.' }; }
 }
 
+// --- Real film poster from TMDB (v6.3) --------------------------------------
+// NOT a generated image: the official poster art for the title, via
+// the same TMDB proxy knowledge.js uses (no key). poster_path ->
+// image.tmdb.org (the image itself needs no key). When TMDB has no
+// poster for the title the failure is honest — no generated stand-in,
+// no plain box. The downloaded bytes are checked (JPEG/PNG magic)
+// and verified on disk before anything is claimed.
+const TMDB_IMAGE_BASE = (process.env.MEDIA_TMDB_IMAGE_BASE || 'https://image.tmdb.org/t/p/w500').replace(/\/$/, '');
+
+async function fetchFilmPoster(title, outFile, opts = {}) {
+  const q = String(title || '').trim();
+  if (!q) return { ok: false, error: 'نام فیلم یا سریال را بگو.' };
+  const fetchImpl = opts.fetchImpl || fetch;
+  const knowledge = require('./knowledge');
+  const search = await knowledge.tmdbSearchMovie(q, fetchImpl, { year: opts.year, limit: opts.limit || 5 });
+  if (!search.ok || !search.results.length) {
+    return { ok: false, error: `پوستر «${q}» پیدا نشد: ${search.error || 'TMDB جواب نداد'}`, source: 'TMDB' };
+  }
+  let pick = search.results[0];
+  if (!pick.poster) {
+    const d = await knowledge.tmdbDetails('movie', pick.id, fetchImpl);
+    if (d.ok && d.poster) pick = { ...pick, poster: d.poster, title: d.title || pick.title, year: d.year || pick.year };
+  }
+  if (!pick.poster) {
+    return { ok: false, error: `«${pick.title || q}» در TMDB پوستر رسمی ندارد؛ پوستر ساختگی نمی‌سازم.`, source: 'TMDB', title: pick.title || q, year: pick.year || null };
+  }
+  const posterUrl = `${TMDB_IMAGE_BASE}${pick.poster}`;
+  const receipt = createReceipt('film-poster');
+  receipt.markTool('tmdb-poster');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetchImpl(posterUrl, { signal: ctrl.signal, headers: { 'user-agent': 'Mozilla/5.0' } });
+    if (!res.ok) return { ok: false, error: `پوستر از TMDB خوانده نشد (HTTP ${res.status}).`, source: 'TMDB', posterUrl };
+    const buf = Buffer.from(await res.arrayBuffer());
+    const isJpeg = buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng = buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    if (buf.length < 1000 || (!isJpeg && !isPng)) return { ok: false, error: 'پوستر دریافتی خراب است.', source: 'TMDB', posterUrl };
+    fs.writeFileSync(outFile, buf);
+    const v = await verifyFile(outFile);
+    receipt.finish(outFile);
+    return {
+      ok: true, out: outFile, verified: v, receipt,
+      posterUrl, title: pick.title || q, year: pick.year || null,
+      rating: pick.rating ?? null, votes: pick.votes ?? 0, source: 'TMDB',
+    };
+  } catch (err) {
+    return { ok: false, error: `پوستر خوانده نشد: ${err.name === 'AbortError' ? 'timeout' : String(err.message || err).slice(0, 120)}`, source: 'TMDB', posterUrl };
+  } finally { clearTimeout(timer); }
+}
+
 // --- Pollinations image generation (free, no key) ---------------------------
 // Rate-limited (1 image / 45 s per IP; 402 FREE_LIMIT when exceeded).
 // The function fetches the real bytes and verifies them on disk.
@@ -447,6 +498,6 @@ module.exports = {
   joinClips, extractSubtitles, grabFrame, watermarkVideo, burnTextVideo,
   gradeVideo, GRADES, verticalVideo, slideshow, transitionJoin,
   collage, quoteCard, ytdlpAvailable, downloadMedia, ytdlpInfo,
-  generateImage, mediaToolsAvailable, renderPersianPng,
+  generateImage, fetchFilmPoster, TMDB_IMAGE_BASE, mediaToolsAvailable, renderPersianPng,
   makeGif, sliceImage,
 };

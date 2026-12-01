@@ -14,6 +14,49 @@
 
 const LANES = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
 const BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
+// Last-resort text lane (v6.3, beyond the original): Pollinations
+// text API — free, NO key, proven reachable from this VM 2026-12-01
+// (GET https://text.pollinations.ai/pong -> HTTP 200). It is tried
+// ONLY after every Gemini lane exhausts, and only for plain text
+// (no vision, no tools). CosmoX and LLM.kiwi are NOT lanes here —
+// both were probed dead 2026-12-01 (CosmoX probe: no model answer;
+// kiwi: 403 from the codespace network). No key-based provider was
+// added: no new keys exist.
+const POLL_TEXT_BASE = (process.env.POLL_TEXT_BASE || 'https://text.pollinations.ai').replace(/\/$/, '');
+
+async function pollinationsText(messages, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const prompt = (messages || [])
+    .map((m) => (m && m.role === 'system' ? `System: ${m.content}` : String((m && m.content) || '')))
+    .join('\n\n').trim();
+  if (!prompt) return { ok: false, error: 'پیامی برای Pollinations نیست.' };
+  const timeoutMs = opts.timeoutMs || 60000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${POLL_TEXT_BASE}/${encodeURIComponent(prompt)}`, {
+      headers: { 'user-agent': 'Mozilla/5.0' },
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: `Pollinations جواب نداد (HTTP ${res.status})` };
+    const text = String(await res.text()).trim();
+    if (!text) return { ok: false, error: 'Pollinations جواب خالی داد.' };
+    return { ok: true, text, model: 'pollinations-text', lane: 'pollinations' };
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: err && err.name === 'AbortError' ? `Pollinations timeout شد (${Math.round(timeoutMs / 1000)}s)` : String((err && err.message) || err) };
+  }
+}
+
+// Lane-health probe entry for the last-resort lane: { lane, ok, ms,
+// detail }. Used by readiness.js and by the test suite; it sends the
+// same 'pong' probe that verified the lane live on 2026-12-01.
+async function probePollinationsText(fetchImpl = fetch) {
+  const started = Date.now();
+  const r = await pollinationsText([{ role: 'user', content: 'pong' }], { fetchImpl, timeoutMs: 30000 });
+  return { lane: 'pollinations-text', ok: r.ok, ms: Date.now() - started, detail: r.ok ? String(r.text).slice(0, 80) : r.error };
+}
 
 function keys() {
   return [process.env.GEMINI_API_KEY, process.env.GEMINI_API_KEY_2].filter(Boolean);
@@ -58,7 +101,13 @@ async function aiText(messages, opts = {}) {
       }
     }
   }
-  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr}` };
+  // Last-resort lane: Pollinations text (no key) — only after every
+  // Gemini lane exhausted. A short, honest answer beats silence.
+  const poll = await pollinationsText(messages, { fetchImpl, timeoutMs: Math.min(timeoutMs, 60000) });
+  if (poll.ok) {
+    return { ok: true, text: poll.text, model: 'pollinations-text', keyIndex: 0, lane: 'pollinations', fallback: true };
+  }
+  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr} — همه‌ی مسیرها خاموش‌اند (Gemini جواب نداد و مسیر جایگزین Pollinations هم نشد: ${poll.error}).` };
 }
 
 // Vision lane (v6): one image + one question through the same Gemini
@@ -111,4 +160,4 @@ async function aiVisionImage(imageBase64, prompt, opts = {}) {
   return { ok: false, error: `تشخیص از روی عکس جواب نداد: ${lastErr}` };
 }
 
-module.exports = { aiText, aiAvailable, LANES, aiVisionImage };
+module.exports = { aiText, aiAvailable, LANES, aiVisionImage, pollinationsText, probePollinationsText, POLL_TEXT_BASE };

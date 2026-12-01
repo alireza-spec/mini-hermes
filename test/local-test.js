@@ -602,6 +602,8 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       // v3 wired stores point at temp files (never the repo's local stores).
       SCHEDULES_FILE: '/tmp/mini-hermes-test-server-schedules.json',
       WATCHLIST_FILE: '/tmp/mini-hermes-test-server-watchlist.json',
+      // v6.3: file-management allowlist for the delete-confirm test.
+      SERVER_FILES_DIR: '/tmp/mini-hermes-test-server-files',
       BROWSER_SESSIONS_FILE: '/tmp/mini-hermes-test-server-sessions.json',
       LIVE_DDG_BASE: `http://127.0.0.1:${STUB_PORT}/live/ddg`,
       LIVE_DDG_LITE_BASE: `http://127.0.0.1:${STUB_PORT}/live/ddg`,
@@ -747,6 +749,53 @@ function lastConfirmCallback(choice, fromIndex = 0) {
         && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('دیسک'),
       `sends=${JSON.stringify(calls.sendMessage.slice(-1))}`);
 
+    // /clean in DM -> frees cache bytes, names the freed amount, no AI call
+    const sendsBeforeClean = calls.sendMessage.length;
+    const completionsBeforeClean = calls.completions;
+    enqueueUpdate(dmMsg(308, '/clean'));
+    const gotClean = await waitFor(() => calls.sendMessage.length > sendsBeforeClean
+      && /آزاد شد/.test(calls.sendMessage[calls.sendMessage.length - 1].text || ''));
+    check('/clean -> cache-clean answer with freed bytes, no AI call',
+      gotClean && calls.completions === completionsBeforeClean
+        && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('پاک‌سازی کش'),
+      `sends=${JSON.stringify(calls.sendMessage.slice(-1))}`);
+
+    // /skill live status (umbrella order 2026-12-02 00:12): a Thinking
+    // status message with a real Stop button first, then the SAME
+    // message edited in place with the result — no AI call.
+    const sendsBeforeSkill = calls.sendMessage.length;
+    const editsBeforeSkill = calls.editMessageText.length;
+    const completionsBeforeSkill = calls.completions;
+    enqueueUpdate(dmMsg(309, '/skill time-timezones 2026-12-01T12:00:00Z'));
+    const gotSkillStatus = await waitFor(() => calls.sendMessage.slice(sendsBeforeSkill)
+      .some((m) => /Thinking/.test(m.text || '') && JSON.stringify(m.reply_markup || {}).includes(':stop')));
+    const gotSkillResult = await waitFor(() => calls.editMessageText.slice(editsBeforeSkill)
+      .some((c) => /1405/.test(c.text || '')));
+    check('/skill -> live Thinking status + Stop button, same message edited to the result, no AI call',
+      gotSkillStatus && gotSkillResult && calls.completions === completionsBeforeSkill,
+      `sends=${JSON.stringify(calls.sendMessage.slice(sendsBeforeSkill, sendsBeforeSkill + 1))}`);
+
+    // /skill server-file-management delete -> تایید/لغو card -> تایید
+    // deletes the file for real (umbrella order: confirm buttons do
+    // their real function; the path is the card detail, so Edit stays
+    // in sync). The file lives in SERVER_FILES_DIR (spawn env, /tmp).
+    const TEST_FILES_DIR = '/tmp/mini-hermes-test-server-files';
+    fs.mkdirSync(TEST_FILES_DIR, { recursive: true });
+    const delFile = path.join(TEST_FILES_DIR, 'del-me.txt');
+    fs.writeFileSync(delFile, 'delete me');
+    const sendsBeforeDel = calls.sendMessage.length;
+    enqueueUpdate(dmMsg(310, '/skill server-file-management delete del-me.txt'));
+    const gotDelConfirm = await waitFor(() => !!lastConfirmCallback('yes', sendsBeforeDel));
+    let delYesOk = false;
+    if (gotDelConfirm) {
+      const editsBefore = calls.editMessageText.length;
+      enqueueUpdate(callbackUpdate(311, lastConfirmCallback('yes', sendsBeforeDel)));
+      delYesOk = await waitFor(() =>
+        calls.editMessageText.slice(editsBefore).some((c) => (c.text || '').includes('حذف شد'))
+        && !fs.existsSync(delFile));
+    }
+    check('delete تایید -> file really deleted, message edited to حذف شد', delYesOk);
+
     // /start in DM -> menu message with an inline keyboard
     const sendsBeforeStart = calls.sendMessage.length;
     enqueueUpdate(dmMsg(21, '/start'));
@@ -866,9 +915,11 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     enqueueUpdate(dmMsg(35, '/foobar'));
     const gotUnknown = await waitFor(() => calls.sendMessage.length > sendsBeforeFoobar
       && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('نمی‌شناسم'));
+    const lastFoobar = calls.sendMessage[calls.sendMessage.length - 1] || {};
     check('/foobar -> unknown-command reply, no AI call',
       gotUnknown && calls.completions === completionsBeforeFoobar
-        && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('/help'),
+        && !(lastFoobar.text || '').includes('دستورهای واقعی')
+        && JSON.stringify(lastFoobar.reply_markup || {}).includes('menu:help'),
       `sends=${JSON.stringify(calls.sendMessage.slice(-1))}`);
 
     // /access in DM -> answers (group-only note), no AI call
@@ -879,13 +930,20 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       gotAccess && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('گروه'));
 
     // Secrets: store -> label-only confirmation, chmod 600, not in memory file
+    // v6.3: storing a secret is now APPROVAL-GATED (user 2026-12-02 00:20) —
+    // the paste only PROPOSES (transient hold); the file is written only
+    // when he taps تایید on the secret-store card. The test must tap it.
     const sendsBeforeSecret = calls.sendMessage.length;
     enqueueUpdate(dmMsg(37, 'ذخیره تست‌کلید: test-value-123'));
-    const gotSecretConfirm = await waitFor(() => calls.sendMessage.length > sendsBeforeSecret
-      && (calls.sendMessage[calls.sendMessage.length - 1].text || '').includes('تست‌کلید'));
+    const gotSecretCard = await waitFor(() => !!lastConfirmCallback('yes', sendsBeforeSecret));
     let secretStoreOk = false;
-    if (gotSecretConfirm) {
-      const confirmText = calls.sendMessage[calls.sendMessage.length - 1].text || '';
+    if (gotSecretCard) {
+      const cardText = (calls.sendMessage[calls.sendMessage.length - 1].text || '');
+      const cardClean = !cardText.includes('test-value-123');
+      const editsBeforeSecret = calls.editMessageText.length;
+      enqueueUpdate(callbackUpdate(312, lastConfirmCallback('yes', sendsBeforeSecret)));
+      const gotStored = await waitFor(() => calls.editMessageText.slice(editsBeforeSecret)
+        .some((c) => (c.text || '').includes('ذخیره شد')));
       let modeOk = false;
       let fileHasValue = false;
       try {
@@ -894,7 +952,7 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       } catch { /* file missing */ }
       let memHasValue = false;
       try { memHasValue = fs.readFileSync(TEST_MEMORY_FILE, 'utf8').includes('test-value-123'); } catch { /* no file */ }
-      secretStoreOk = !confirmText.includes('test-value-123') && modeOk && fileHasValue && !memHasValue;
+      secretStoreOk = cardClean && gotStored && modeOk && fileHasValue && !memHasValue;
     }
     check('secret store -> label-only confirm, chmod 600, value not in memory file', secretStoreOk);
 
@@ -1015,18 +1073,31 @@ function lastConfirmCallback(choice, fromIndex = 0) {
         && !lastSendText().includes('خط قرمز'));
 
     // /status in a GROUP -> real status (uptime, polling, model, GB), no AI
+    // v6.3: the probed primary can move — after an AI failure the bot
+    // re-probes in the background and a transiently-failing 3.8-flash is
+    // replaced by the next live model (3.5-flash in the stub runs). The
+    // checks must assert the model the probe ACTUALLY landed on (last
+    // "model probe: primary=X" in the child log), not a hard-coded
+    // default, or they flap on the re-probe race. A missing probe line
+    // fails the checks (the probe must have run).
+    const lastProbedModel = () => {
+      const ms = [...childOut.matchAll(/model probe: primary=([^\s(]+)/g)];
+      return ms.length ? ms[ms.length - 1][1] : null;
+    };
     cBefore = calls.completions;
     sBefore = calls.sendMessage.length;
     enqueueUpdate(groupMsg(52, '@testbot /status'));
     let statusOk = await waitFor(() => calls.sendMessage.length > sBefore
       && lastSendText().includes('روشن از') && lastSendText().includes('پولینگ')
-      && lastSendText().includes('gemini-3.8-flash') && lastSendText().includes('GB'));
+      && !!lastProbedModel() && lastSendText().includes(lastProbedModel()) && lastSendText().includes('GB'));
     check('ACCEPT /status (group) -> real status (uptime, polling, model, RAM), no AI call',
       statusOk && calls.completions === cBefore
-        && !lastSendText().includes('آرومه'));
+        && !lastSendText().includes('آرومه'),
+      `probed=${lastProbedModel()} status=${lastSendText().slice(0, 120)}`);
     // v5: the startup probe ran — /status names the probed-live model.
     check('v5 model probe ran at startup and /status shows the probed-live model',
-      statusOk && lastSendText().includes('پروب استارتاپ') && lastSendText().includes('مدل زنده'));
+      statusOk && lastSendText().includes('پروب استارتاپ') && lastSendText().includes('مدل زنده'),
+      `probed=${lastProbedModel()} status=${lastSendText().slice(0, 120)}`);
 
     // /disk in a GROUP -> real numbers, never "no server access", no AI
     cBefore = calls.completions;
@@ -1066,9 +1137,10 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     sBefore = calls.sendMessage.length;
     enqueueUpdate(dmMsg(56, '/status'));
     const dmStatusOk = await waitFor(() => calls.sendMessage.length > sBefore
-      && lastSendText().includes('روشن از') && lastSendText().includes('gemini-3.8-flash'));
+      && lastSendText().includes('روشن از') && !!lastProbedModel() && lastSendText().includes(lastProbedModel()));
     check('ACCEPT /status (DM) -> real status, no AI call',
-      dmStatusOk && calls.completions === cBefore);
+      dmStatusOk && calls.completions === cBefore,
+      `probed=${lastProbedModel()} status=${lastSendText().slice(0, 120)}`);
     check('quota block in /status (DM) -> same block as /limits',
       lastSendText().includes('سهمیه') && lastSendText().includes('امروز') && lastSendText().includes('این ماه'));
     cBefore = calls.completions;
@@ -1543,14 +1615,18 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     check('v3 /drug -> openFDA stub + safety disclaimer, no AI call',
       drugOk && calls.completions === cBefore);
 
-    // /scores -> ESPN stub score
+    // /scores -> ESPN stub score. v6.1 gate 10(b): the score is
+    // delivered by EDITING the live status message in place
+    // (live.finish), not a fresh send — exactly one new sendMessage
+    // (the status) in the window, and the edit carries the score.
     cBefore = calls.completions;
     sBefore = calls.sendMessage.length;
+    const eBefore = calls.editMessageText.length;
     enqueueUpdate(dmMsg(107, '/scores'));
-    const scoresOk = await waitFor(() => calls.sendMessage.length > sBefore
-      && lastSendText().includes('Test FC'));
+    const scoresOk = await waitFor(() => calls.editMessageText.slice(eBefore)
+      .some((c) => (c.text || '').includes('Test FC')));
     check('v3 /scores -> ESPN stub score, no AI call',
-      scoresOk && calls.completions === cBefore);
+      scoresOk && calls.completions === cBefore && calls.sendMessage.length === sBefore + 1);
 
     // /radio -> radio-browser stub station + stream URL
     cBefore = calls.completions;
@@ -1758,14 +1834,25 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       check('v4.1 "طلا چنده" -> live gram-18 price from TGJU + honest coin-unavailable line', goldOk);
       await waitForQuiet();
     }
-    // (2) "یه backgammon درست کن" -> a real verified game file, never a
-    // refusal about missing tools.
+    // (2) "یه backgammon درست کن" -> v6.1 single-confirm: a REAL proposal
+    // first (تخته‌نرد + تایید/لغو, NO file yet) -> تایید -> a real
+    // verified game file + "انجام شد", never a refusal about tools.
     {
       const docsBefore = calls.sendDocument.length;
+      const sendsBeforeGame = calls.sendMessage.length;
       enqueueUpdate(dmMsg(306, 'یه backgammon درست کن قوانین واقعی دو نفره با کامپیوتر'));
-      const gameOk = await waitFor(() => calls.sendDocument.length > docsBefore
-        && String(calls.sendDocument[calls.sendDocument.length - 1]).includes('تخته‌نرد.html'), 15000);
-      check('v4.1 backgammon request -> real verified game file delivered, no refusal', gameOk);
+      const gotProposal = await waitFor(() => !!lastConfirmCallback('yes', sendsBeforeGame), 15000);
+      const noDocYet = calls.sendDocument.length === docsBefore;
+      let gameOk = false;
+      if (gotProposal) {
+        const editsBefore = calls.editMessageText.length;
+        enqueueUpdate(callbackUpdate(3065, lastConfirmCallback('yes', sendsBeforeGame)));
+        gameOk = await waitFor(() => calls.sendDocument.length > docsBefore
+          && String(calls.sendDocument[calls.sendDocument.length - 1]).includes('تخته‌نرد.html')
+          && calls.editMessageText.slice(editsBefore).some((c) => (c.text || '').includes('انجام شد')), 15000);
+      }
+      check('v6.1 backgammon request -> proposal first, then تایید delivers a real verified game file, no refusal',
+        gotProposal && noDocYet && gameOk);
       await waitForQuiet();
     }
     // (7) Latin city spelling in any case resolves like the Persian one.
@@ -1899,10 +1986,16 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     // Honest refusals when the tool is not installed on this box.
     {
       let sBefore = calls.sendMessage.length;
+      let eBefore = calls.editMessageText.length;
       enqueueUpdate(dmMsg(140, '/download https://example.com/video.mp4'));
-      const dlOk = await waitFor(() => calls.sendMessage.length > sBefore
-        && lastSendText().includes('دانلود نشد') && lastSendText().includes('yt-dlp نصب نیست'));
-      check('v3 /download without yt-dlp -> plain refusal, no fake file', dlOk);
+      // v6.3: /download now answers through the live-status message —
+      // the refusal arrives as an EDIT of the status message (live.finish),
+      // not a fresh send. Accept either delivery.
+      const dlRefused = (t) => (t || '').includes('دانلود نشد') && (t || '').includes('yt-dlp نصب نیست');
+      const dlOk = await waitFor(() => (calls.sendMessage.length > sBefore && dlRefused(lastSendText()))
+        || calls.editMessageText.slice(eBefore).some((c) => dlRefused(c.text)));
+      check('v3 /download without yt-dlp -> plain refusal, no fake file', dlOk,
+        `lastEdit=${(calls.editMessageText[calls.editMessageText.length - 1] || {}).text || ''}`.slice(0, 120));
       sBefore = calls.sendMessage.length;
       enqueueUpdate(dmMsg(141, '/speak سلام دنیا'));
       const speakOk = await waitFor(() => calls.sendMessage.length > sBefore

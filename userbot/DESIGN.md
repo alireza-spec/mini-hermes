@@ -1,14 +1,18 @@
 # Mini-Hermes userbot — DESIGN
 
-Status: **design + v4 login/stream-request layer built, not logged in.**
-`userbot/login.py` (Telethon login CLI) + `userbot-login.js` (Node
-wrapper) + `scripts/install-userbot.sh` exist and are covered by
-`test/v4-userbot.js` (offline). No session exists, no login has been
-attempted, no credential is stored anywhere in this repo. The
-telegram-mcp sidecar on 127.0.0.1:8765 and the `server.js` bridge are
-still NOT built — the /userbot command in server.js still reports the
-old "ورود کامل از داخل چت هنوز ساخته نشده" line and must be rewired
-to this layer (see "What is still needed" below).
+Status: **design + v4 login/stream-request layer built, not logged in.
+v6.3: the telegram-mcp sidecar (`userbot/mcp.py`, MCP over HTTP on
+127.0.0.1:8765) + the bridge (`userbot/mcp-bridge.js`) + the `/mcp`
+command and `/userbot` menu entries are BUILT (test/v6.3-mcp.js,
+49/49 offline, mocked Telethon) — still not logged in, never
+verified live.** `userbot/login.py` (Telethon login CLI) +
+`userbot-login.js` (Node wrapper) + `scripts/install-userbot.sh`
+exist and are covered by `test/v4-userbot.js` (offline). No session
+exists, no login has been attempted, no credential is stored anywhere
+in this repo. The /userbot command in server.js no longer reports the
+old "ورود کامل از داخل چت هنوز ساخته نشده" line for the login flow
+(v4 wired it); the MCP entries are wired to the sidecar (see "What is
+still needed" below).
 
 ## Account decision (user, 2026-12-01 02:01, corrected 02:04)
 
@@ -205,10 +209,12 @@ still-queued decision), no film files.
    login.py writes `userbot/<phone-digits>.session` per the account
    rule above — the check must accept any `userbot/*.session` file
    when the bridge is wired.
-2. **The telegram-mcp sidecar** on 127.0.0.1:8765 (login, sidecar
-   wiring, bridge in `server.js`) — designed here, not built. The
-   bridge that lets the Node bot call the MCP sidecar is the next
-   build job after this design is approved.
+2. **The telegram-mcp sidecar** on 127.0.0.1:8765 — BUILT in v6.3
+   (`userbot/mcp.py` + `userbot/mcp-bridge.js` + `/mcp` command +
+   `/userbot` menu entries; test/v6.3-mcp.js 49/49 offline with a
+   mocked Telethon). Still needs a LIVE smoke test with a logged-in
+   userbot before any action is promised (login, sidecar wiring,
+   bridge in `server.js` are done; the live login is not).
 3. **The chosen account's username** for the expected-account check
    (the value itself goes into a Codespaces secret at login time,
    never in a file).

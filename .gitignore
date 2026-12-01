@@ -19,6 +19,7 @@ userbot/.env
 browser-sessions.local.json
 schedules.local.json
 watchlist.local.json
+crypto-portfolio.local.json
 userbot/stream-state.json
 userbot/stream.sock
 .demucs-probe/

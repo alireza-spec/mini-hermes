@@ -15,6 +15,30 @@
 // challenge from this VM (implemented from the documented shapes;
 // ESPN is the verified live fallback).
 //
+// v6.1 probe status, 2026-12-01 ~23:30 from the build VM (live curl +
+// node fetch, same URLs/headers as the code):
+// FotMob DEAD — GET /api/matches?date=20261201 -> HTTP 404, 0 bytes
+// (also 404 with a timezone param). SofaScore DEAD — GET
+// /api/v1/sport/football/events/live -> HTTP 403, body
+// {"error":{"code":403,"reason":"challenge"}}. Both may still work
+// from the codespace IP; neither is verified there.
+// ESPN ALIVE — scoreboard eng.1 + ger.1 + ger.2 all HTTP 200 with
+// real events (eng.1 live: Coventry City 0-0 Ipswich Town, 4';
+// ger.1 next: SC Paderborn 07 at Bayern Munich, Fri Dec 4).
+// ESPN team route VERIFIED: search v2 resolves "Bayern Munich" ->
+// id 132 / ger.1 and "Hertha Berlin" -> id 129 / ger.2; team
+// endpoint /ger.1/teams/132 -> Bayern Munich; schedule endpoint
+// returns past results (status + scores). Scoreboard takes a single
+// ?dates=YYYYMMDD (a date RANGE returns HTTP 400 "Failed to get
+// events endpoint"). ROOT CAUSE of the user's ESPN 400 (2026-12-01
+// 23:32, "/scores بایرن مونیخ هرتابرلین"): handleScores passed the
+// raw team names as the league slug, so ESPN got
+// /soccer/<team names>/scoreboard. liveScores now resolves the raw
+// text itself — league slug/alias -> league board, anything else ->
+// team lookup — and never sends free text as a slug. ESPN is SLOW
+// from this VM (~10-15 s per request), so ESPN calls use a 30 s
+// timeout; codespace latency still needs a live re-check.
+//
 // v5 probe status, 2026-12-01 from the build VM:
 // WHO GHO OK — Indicator search + latest value verified live
 // (IRN life expectancy at birth 2019, both sexes: 77.3 years).
@@ -46,6 +70,8 @@ const MEDLINE_BASE = (process.env.KNOW_MEDLINE_BASE || 'https://wsearch.nlm.nih.
 const FOTMOB_BASE = (process.env.KNOW_FOTMOB_BASE || 'https://www.fotmob.com/api').replace(/\/$/, '');
 const SOFASCORE_BASE = (process.env.KNOW_SOFASCORE_BASE || 'https://www.sofascore.com/api/v1').replace(/\/$/, '');
 const ESPN_BASE = (process.env.KNOW_ESPN_BASE || 'https://site.api.espn.com/apis/site/v2/sports/soccer').replace(/\/$/, '');
+const ESPN_SEARCH_BASE = (process.env.KNOW_ESPN_SEARCH_BASE || 'https://site.web.api.espn.com/apis/search/v2').replace(/\/$/, '');
+const ESPN_TIMEOUT_MS = 30000; // ESPN answers slowly from this VM (~10-15 s/req, probed 2026-12-01).
 const RADIO_BASE = (process.env.KNOW_RADIO_BASE || 'https://de1.api.radio-browser.info/json').replace(/\/$/, '');
 const MUSICBRAINZ_BASE = (process.env.KNOW_MUSICBRAINZ_BASE || 'https://musicbrainz.org/ws/2').replace(/\/$/, '');
 const ITUNES_BASE = (process.env.KNOW_ITUNES_BASE || 'https://itunes.apple.com').replace(/\/$/, '');
@@ -325,19 +351,54 @@ async function explainCondition(topic, fetchImpl = fetch, opts = {}) {
 // model FROM these fetched facts, never invented.
 // ---------------------------------------------------------------------------
 
+const movies = require('./movies'); // v6.1: clean ranking + Jalali year helpers
+
 async function tmdbSearchMovie(query, fetchImpl = fetch, opts = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, error: 'نام فیلم یا سریال را بگو.', source: 'TMDB' };
+  const params = new URLSearchParams({ query: q, language: 'fa-IR' });
+  // v6.1: year filter — TMDB takes a Gregorian year; the caller passes
+  // the converted year (movies.parseYear: Jalali 1356 -> 1977).
+  if (opts.year) params.set('year', String(opts.year));
   const r = await fetchJson(
-    `${TMDB_BASE}/search/movie?query=${encodeURIComponent(q)}&language=fa-IR`,
+    `${TMDB_BASE}/search/movie?${params.toString()}`,
     fetchImpl, opts,
   );
   if (!r.ok || !r.json.results) return fail('TMDB', r);
-  const results = r.json.results.slice(0, opts.limit || 5).map((m) => ({
+  const mapped = (r.json.results || []).map((m) => ({
     id: m.id, title: m.title || m.name, originalTitle: m.original_title || m.original_name,
     year: (m.release_date || m.first_air_date || '').slice(0, 4) || null,
     rating: m.vote_average ?? null, votes: m.vote_count ?? 0,
     overview: m.overview || '', poster: m.poster_path || '', source: 'TMDB',
+    // v6.1: original language, so the "ایرانیه" refinement can filter
+    // on it (fa) without a second call.
+    originalLanguage: m.original_language || null,
+  }));
+  // v6.1: clean ranking — drop empty (0-vote, 0-rating) entries, dedupe
+  // by (title + year) keeping the highest votes, exact title matches
+  // first, then votes desc. The 1977 "گزارش" now outranks the 2013
+  // documentary "عباس کیارستمی: یک گزارش" for the query «گزارش».
+  const results = movies.filterRank(mapped, q).slice(0, opts.limit || 5);
+  if (!results.length) return { ok: false, error: `«${q}» در TMDB پیدا نشد.`, source: 'TMDB' };
+  return { ok: true, results, source: 'TMDB' };
+}
+
+// v6.1: TMDB person search — director refinements are typed in Persian
+// ("کیارستمی") while credits come back in Latin ("Abbas Kiarostami"),
+// so the name is resolved to its Latin form first, then matched
+// against tmdbDetails directors (movies.matchDirector).
+async function tmdbSearchPerson(query, fetchImpl = fetch, opts = {}) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, error: 'نام شخص را بگو.', source: 'TMDB' };
+  const r = await fetchJson(
+    `${TMDB_BASE}/search/person?query=${encodeURIComponent(q)}&language=fa-IR`,
+    fetchImpl, opts,
+  );
+  if (!r.ok || !r.json.results) return fail('TMDB', r);
+  const results = (r.json.results || []).slice(0, opts.limit || 5).map((p) => ({
+    id: p.id, name: p.name || '',
+    knownFor: (p.known_for || []).map((k) => k.title || k.name || '').filter(Boolean),
+    source: 'TMDB',
   }));
   if (!results.length) return { ok: false, error: `«${q}» در TMDB پیدا نشد.`, source: 'TMDB' };
   return { ok: true, results, source: 'TMDB' };
@@ -372,23 +433,221 @@ async function tmdbTrending(fetchImpl = fetch, opts = {}) {
     id: m.id, title: m.title || m.name,
     year: (m.release_date || m.first_air_date || '').slice(0, 4) || null,
     rating: m.vote_average ?? null, votes: m.vote_count ?? 0, source: 'TMDB',
+    genreIds: m.genre_ids || [], poster: m.poster_path || '',
   }));
   return { ok: true, results, source: 'TMDB' };
 }
 
+// TMDB movie genre ids -> Persian names (as TMDB fa-IR returns them).
+// Compared normalised (ZWNJ/spaces stripped) because TMDB writes
+// «علمی تخیلی» while other callers write «علمی‌تخیلی».
+const TMDB_GENRE_FA = {
+  28: 'اکشن', 12: 'ماجراجویی', 16: 'انیمیشن', 35: 'کمدی', 80: 'جنایی',
+  99: 'مستند', 18: 'درام', 10751: 'خانوادگی', 14: 'فانتزی', 36: 'تاریخی',
+  27: 'ترسناک', 10402: 'موزیک', 9648: 'معمایی', 10749: 'عاشقانه',
+  878: 'علمی تخیلی', 10770: 'تلویزیونی', 53: 'هیجان‌انگیز',
+  10752: 'جنگی', 37: 'وسترن',
+};
+
+function normGenre(s) {
+  return String(s || '').replace(/[\u200C\u200D\s]/g, '');
+}
+
+// Recommendations ranked by the user's stored taste (memstore.js):
+// liked titles are resolved to their TMDB genres/directors (max 5,
+// failures tolerated — an unresolvable liked title is skipped, not
+// fatal), then weekly trending is scored by genre overlap with the
+// liked set (+2 per matched genre) plus a small rating term, so a
+// trending title in a liked genre outranks one in a genre the user
+// never liked. With no stored taste the raw trending list is
+// returned unchanged (tasteUsed:false) — never an empty list.
+async function recommendFromTaste(tasteItems, fetchImpl = fetch, opts = {}) {
+  const trending = await tmdbTrending(fetchImpl, opts);
+  if (!trending.ok) return trending;
+  const liked = (tasteItems || []).filter((t) => t && t.liked !== false && t.title).slice(0, 5);
+  if (!liked.length) {
+    return { ok: true, results: trending.results, source: 'TMDB', tasteUsed: false, note: 'سلیقه‌ای ذخیره نشده؛ ترند هفتگی بدون رتبه‌بندی شخصی برگشت.' };
+  }
+  const likedGenres = new Set();
+  const likedDirectors = new Set();
+  const resolvedLiked = [];
+  for (const t of liked) {
+    const s = await tmdbSearchMovie(t.title, fetchImpl, { limit: 1 });
+    if (!s.ok || !s.results.length) continue;
+    const d = await tmdbDetails('movie', s.results[0].id, fetchImpl);
+    if (!d.ok) continue;
+    const genres = d.genres || [];
+    genres.forEach((g) => likedGenres.add(normGenre(g)));
+    (d.directors || []).forEach((x) => likedDirectors.add(x));
+    resolvedLiked.push({ title: t.title, genres, directors: d.directors || [] });
+  }
+  if (!likedGenres.size) {
+    return { ok: true, results: trending.results, source: 'TMDB', tasteUsed: false, note: 'سلیقه‌ی ذخیره‌شده به ژانر TMDB نرسید؛ ترند هفتگی بدون رتبه‌بندی شخصی برگشت.' };
+  }
+  const scored = trending.results.map((m) => {
+    const genres = (m.genreIds || []).map((id) => TMDB_GENRE_FA[id] || '').filter(Boolean);
+    const matchedGenres = genres.filter((g) => likedGenres.has(normGenre(g)));
+    return {
+      ...m, genres, matchedGenres,
+      tasteScore: matchedGenres.length * 2 + (m.rating || 0) / 5,
+    };
+  }).sort((a, b) => (b.tasteScore - a.tasteScore) || ((b.votes || 0) - (a.votes || 0)));
+  return {
+    ok: true, results: scored, source: 'TMDB', tasteUsed: true,
+    likedGenres: [...likedGenres], likedDirectors: [...likedDirectors],
+    resolvedLiked,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Sports — FotMob + SofaScore (unofficial, no key) then ESPN (verified).
-// Probe status from this VM, 2026-12-01: FotMob API 404, SofaScore 403
-// challenge — both may work from the codespace's IP, but neither is
-// verified; ESPN's public scoreboard API works. The fallback chain
+// v6.1 probe status from this VM, 2026-12-01 ~23:30: FotMob 404
+// (0 bytes), SofaScore 403 challenge — both may work from the
+// codespace's IP, but neither is verified; ESPN scoreboard + team
+// search + team schedule all HTTP 200 live. The fallback chain
 // reports WHICH source answered and which failed; scores from different
 // sources are never mixed into one line, and a stale score is never
-// presented as live.
+// presented as live. A team query NEVER goes out as a league slug:
+// liveScores resolves raw text first (league slug/alias -> league
+// board, anything else -> ESPN team lookup).
 // ---------------------------------------------------------------------------
 
 function fotmobDate(d = new Date()) {
   const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit' });
   return p.format(d).replace(/-/g, '');
+}
+
+function normName(s) {
+  return String(s || '').toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+// ESPN league slugs the bot knows. Aliases cover the English name,
+// the common Persian name and the slug itself; resolveLeague() maps
+// any of them to the slug, and returns null for anything else (so
+// free text is never sent to ESPN as a slug — that was the 400).
+const ESPN_LEAGUES = {
+  'eng.1': ['premier league', 'england', 'لیگ برتر انگلیس', 'لیگ انگلیس', 'انگلیس'],
+  'ger.1': ['bundesliga', 'german bundesliga', 'بوندسلیگا', 'لیگ آلمان', 'آلمان'],
+  'ger.2': ['2. bundesliga', 'bundesliga 2', 'بوندسلیگا ۲', 'بوندسلیگا 2', 'لیگ دو آلمان'],
+  'esp.1': ['la liga', 'laliga', 'لالیگا', 'لیگ اسپانیا', 'اسپانیا'],
+  'esp.2': ['laliga 2', 'la liga 2', 'segunda'],
+  'ita.1': ['serie a', 'سری آ', 'لیگ ایتالیا', 'ایتالیا'],
+  'ita.2': ['serie b', 'سری بی'],
+  'fra.1': ['ligue 1', 'لیگ فرانسه', 'فرانسه'],
+  'ned.1': ['eredivisie', 'لیگ هلند', 'هلند'],
+  'por.1': ['primeira liga', 'لیگ پرتغال', 'پرتغال'],
+  'sco.1': ['scottish premiership', 'لیگ اسکاتلند', 'اسکاتلند'],
+  'tur.1': ['super lig', 'superlig', 'سوپر لیگ', 'لیگ ترکیه', 'ترکیه'],
+  'eng.2': ['championship', 'efl championship', 'چمپیونشیپ'],
+  'uefa.champions': ['champions league', 'uefa champions league', 'ucl', 'لیگ قهرمانان', 'لیگ قهرمانان اروپا'],
+  'uefa.europa': ['europa league', 'uefa europa league', 'لیگ اروپا'],
+  'uefa.europa.conf': ['conference league', 'uefa conference league', 'لیگ کنفرانس'],
+};
+
+// League names as ESPN's search API reports them in `subtitle`.
+const ESPN_LEAGUE_NAMES = {
+  'Bundesliga': 'ger.1', '2. Bundesliga': 'ger.2', 'Premier League': 'eng.1',
+  'LaLiga': 'esp.1', 'LALIGA': 'esp.1', 'LaLiga 2': 'esp.2', 'Serie A': 'ita.1', 'Serie B': 'ita.2',
+  'Ligue 1': 'fra.1', 'Eredivisie': 'ned.1', 'Primeira Liga': 'por.1',
+  'Scottish Premiership': 'sco.1', 'Süper Lig': 'tur.1', 'Championship': 'eng.2',
+  'UEFA Champions League': 'uefa.champions', 'UEFA Europa League': 'uefa.europa',
+  'UEFA Conference League': 'uefa.europa.conf',
+};
+
+// Team-name aliases (Persian + English short forms) -> the English
+// name ESPN search understands. Only the QUERY string is mapped here;
+// the team id + league come from ESPN itself (search) or from
+// KNOWN_TEAMS below, whose ids were verified live 2026-12-01.
+const TEAM_ALIASES = {
+  'بایرن مونیخ': 'Bayern Munich', 'بایرن': 'Bayern Munich', 'bayern': 'Bayern Munich',
+  'bayern munich': 'Bayern Munich', 'bayern munchen': 'Bayern Munich',
+  'هرتا برلین': 'Hertha Berlin', 'هرتابرلین': 'Hertha Berlin', 'هرتا': 'Hertha Berlin',
+  'hertha berlin': 'Hertha Berlin', 'hertha': 'Hertha Berlin',
+  'دورتموند': 'Borussia Dortmund', 'بورسیا دورتموند': 'Borussia Dortmund',
+  'borussia dortmund': 'Borussia Dortmund', 'dortmund': 'Borussia Dortmund',
+  'رئال مادرید': 'Real Madrid', 'رئال': 'Real Madrid', 'real madrid': 'Real Madrid',
+  'بارسلونا': 'Barcelona', 'بارسا': 'Barcelona', 'barcelona': 'Barcelona', 'barca': 'Barcelona',
+  'لیورپول': 'Liverpool', 'liverpool': 'Liverpool',
+  'منچستر سیتی': 'Manchester City', 'من سیتی': 'Manchester City',
+  'manchester city': 'Manchester City', 'man city': 'Manchester City',
+  'منچستر یونایتد': 'Manchester United', 'من یونایتد': 'Manchester United',
+  'manchester united': 'Manchester United', 'man utd': 'Manchester United',
+  'آرسنال': 'Arsenal', 'arsenal': 'Arsenal',
+  'چلسی': 'Chelsea', 'chelsea': 'Chelsea',
+  'یوونتوس': 'Juventus', 'یووه': 'Juventus', 'juventus': 'Juventus', 'juve': 'Juventus',
+  'اینتر': 'Inter Milan', 'اینترمیلان': 'Inter Milan', 'inter milan': 'Inter Milan', 'inter': 'Inter Milan',
+  'میلان': 'AC Milan', 'آث میلان': 'AC Milan', 'ac milan': 'AC Milan', 'milan': 'AC Milan',
+  'پاری سن ژرمن': 'Paris Saint-Germain', 'پاریس': 'Paris Saint-Germain',
+  'paris saint-germain': 'Paris Saint-Germain', 'psg': 'Paris Saint-Germain',
+  'لایپزیگ': 'RB Leipzig', 'rb leipzig': 'RB Leipzig', 'leipzig': 'RB Leipzig',
+  'لورکوزن': 'Bayer Leverkusen', 'بایر لورکوزن': 'Bayer Leverkusen',
+  'bayer leverkusen': 'Bayer Leverkusen', 'leverkusen': 'Bayer Leverkusen',
+  'تاتنهام': 'Tottenham Hotspur', 'tottenham': 'Tottenham Hotspur', 'spurs': 'Tottenham Hotspur',
+  'ناپولی': 'Napoli', 'napoli': 'Napoli',
+  'رم': 'Roma', 'roma': 'Roma',
+  'آژاکس': 'Ajax', 'ajax': 'Ajax',
+  'پورتو': 'Porto', 'porto': 'Porto',
+  'بنفیکا': 'Benfica', 'benfica': 'Benfica',
+  'سلتیک': 'Celtic', 'celtic': 'Celtic',
+  'گالاتاسرای': 'Galatasaray', 'galatasaray': 'Galatasaray',
+  'فنرباغچه': 'Fenerbahce', 'fenerbahce': 'Fenerbahce',
+};
+
+// Team ids verified live against ESPN search v2, 2026-12-01 (id from
+// the search result uid s:600~t:<id>, league from defaultLeagueSlug).
+// Fast path only — an unknown team falls back to the live search.
+const KNOWN_TEAMS = {
+  'bayern munich': { id: '132', league: 'ger.1', name: 'Bayern Munich' },
+  'hertha berlin': { id: '129', league: 'ger.2', name: 'Hertha Berlin' },
+  'borussia dortmund': { id: '124', league: 'ger.1', name: 'Borussia Dortmund' },
+  'real madrid': { id: '86', league: 'esp.1', name: 'Real Madrid' },
+  'barcelona': { id: '83', league: 'esp.1', name: 'Barcelona' },
+  'liverpool': { id: '364', league: 'eng.1', name: 'Liverpool' },
+  'manchester city': { id: '382', league: 'eng.1', name: 'Manchester City' },
+  'manchester united': { id: '360', league: 'eng.1', name: 'Manchester United' },
+  'arsenal': { id: '359', league: 'eng.1', name: 'Arsenal' },
+  'chelsea': { id: '363', league: 'eng.1', name: 'Chelsea' },
+  'juventus': { id: '111', league: 'ita.1', name: 'Juventus' },
+  'inter milan': { id: '110', league: 'ita.1', name: 'Internazionale' },
+  'ac milan': { id: '103', league: 'ita.1', name: 'AC Milan' },
+  'paris saint-germain': { id: '160', league: 'fra.1', name: 'Paris Saint-Germain' },
+  'rb leipzig': { id: '11420', league: 'ger.1', name: 'RB Leipzig' },
+  'bayer leverkusen': { id: '131', league: 'ger.1', name: 'Bayer Leverkusen' },
+  'tottenham hotspur': { id: '367', league: 'eng.1', name: 'Tottenham Hotspur' },
+  'napoli': { id: '114', league: 'ita.1', name: 'Napoli' },
+};
+
+function resolveLeague(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (ESPN_LEAGUES[s]) return s;
+  const q = normName(s);
+  if (!q) return null;
+  for (const [slug, aliases] of Object.entries(ESPN_LEAGUES)) {
+    if (aliases.some((a) => normName(a) === q)) return slug;
+  }
+  return null;
+}
+
+// Greedily match known team aliases inside free text, longest first,
+// so "بایرن مونیخ هرتابرلین" -> ["Bayern Munich", "Hertha Berlin"]
+// and "اینترمیلان" does not also match "میلان". Returns [] when
+// nothing matches (caller then treats the whole text as one name).
+function splitTeamNames(raw) {
+  let rest = String(raw || '');
+  const found = [];
+  const keys = Object.keys(TEAM_ALIASES).sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    const idx = rest.toLowerCase().indexOf(key.toLowerCase());
+    if (idx === -1) continue;
+    const name = TEAM_ALIASES[key];
+    if (!found.includes(name)) found.push(name);
+    rest = `${rest.slice(0, idx)} ${rest.slice(idx + key.length)}`;
+  }
+  return found;
 }
 
 async function fotmobMatches(dateStr, fetchImpl = fetch, opts = {}) {
@@ -425,42 +684,200 @@ async function sofascoreLive(fetchImpl = fetch, opts = {}) {
   return { ok: true, matches, source: 'SofaScore' };
 }
 
-async function espnScoreboard(league = 'eng.1', fetchImpl = fetch, opts = {}) {
-  const r = await fetchJson(`${ESPN_BASE}/${league}/scoreboard`, fetchImpl, opts);
-  if (!r.ok || !r.json.events) return fail('ESPN', r);
-  const matches = r.json.events.map((e) => {
+// ESPN score: a plain string on the scoreboard, an object
+// {value, displayValue} on the team schedule. Both are real.
+function espnScoreOf(c) {
+  if (!c || c.score == null) return null;
+  const s = c.score;
+  if (typeof s === 'string') return s;
+  if (typeof s === 'object') return s.displayValue != null ? String(s.displayValue) : (s.value != null ? String(s.value) : null);
+  return String(s);
+}
+
+function espnMatchState(e, comp) {
+  const st = (e && e.status && e.status.type) || (comp && comp.status && comp.status.type) || {};
+  return { state: st.state || '', detail: st.detail || st.description || '', shortDetail: st.shortDetail || '' };
+}
+
+// One parser for scoreboard + schedule events. kind is honest:
+// live (in) / upcoming (pre) / final (post) — never relabelled.
+function parseEspnEvents(json, fallbackLeague) {
+  const leagueName = (json.leagues && json.leagues[0] && json.leagues[0].name) || fallbackLeague || '';
+  return (json.events || []).map((e) => {
     const comp = (e.competitions && e.competitions[0]) || {};
     const home = (comp.competitors || []).find((c) => c.homeAway === 'home') || {};
     const away = (comp.competitors || []).find((c) => c.homeAway === 'away') || {};
+    const { state, detail } = espnMatchState(e, comp);
+    const kind = state === 'in' ? 'live' : state === 'post' ? 'final' : 'upcoming';
+    // ESPN ships '0' placeholders on pre-match events. A match that
+    // has not started has NO score yet — null it so the handler prints
+    // '-' instead of a fake 0-0. Live and final scores stay as-is.
+    const scoreOrNull = (c) => (kind === 'upcoming' ? null : espnScoreOf(c));
     return {
-      league: (r.json.leagues && r.json.leagues[0] && r.json.leagues[0].name) || league,
+      league: (e.league && e.league.name) || leagueName,
+      leagueSlug: (e.league && e.league.slug) || fallbackLeague || '',
       country: '',
-      home: (home.team && home.team.displayName) || '', away: (away.team && away.team.displayName) || '',
-      homeScore: home.score, awayScore: away.score,
-      status: (e.status && e.status.type && e.status.type.detail) || '',
+      home: (home.team && home.team.displayName) || '',
+      away: (away.team && away.team.displayName) || '',
+      homeId: String((home.team && home.team.id) || home.id || ''),
+      awayId: String((away.team && away.team.id) || away.id || ''),
+      homeScore: scoreOrNull(home),
+      awayScore: scoreOrNull(away),
+      status: detail,
       time: e.date || '',
+      date: e.date || '',
+      state, kind,
       source: 'ESPN',
     };
   });
-  return { ok: true, matches, source: 'ESPN' };
+}
+
+async function espnScoreboard(league = 'eng.1', fetchImpl = fetch, opts = {}) {
+  const slug = String(league || 'eng.1').trim().toLowerCase();
+  if (!/^[a-z0-9]+(\.[a-z0-9]+)?$/.test(slug)) {
+    return { ok: false, error: `لیگ «${league}» برای ESPN معتبر نیست.`, source: 'ESPN' };
+  }
+  const espnOpts = { ...opts, timeoutMs: opts.timeoutMs || ESPN_TIMEOUT_MS };
+  // Today's board first (dates=YYYYMMDD, Tehran date). A date RANGE
+  // is rejected by ESPN with HTTP 400, so days are fetched one by one.
+  // opts.dates === null skips straight to the default board (the
+  // nearest matchday); opts.datesOnly returns today's board even when
+  // it is empty. Without dates= the board shows the nearest matchday
+  // (today when there are matches, otherwise the next one).
+  if (opts.dates !== null) {
+    const dates = opts.dates || fotmobDate();
+    const today = await fetchJson(`${ESPN_BASE}/${slug}/scoreboard?dates=${dates}`, fetchImpl, espnOpts);
+    if (today.ok && today.json.events) {
+      const matches = parseEspnEvents(today.json, slug);
+      if (matches.length || opts.datesOnly) return { ok: true, matches, source: 'ESPN' };
+    } else if (today.status) {
+      return fail('ESPN', today);
+    }
+    // No matches today (or an empty board): fall through to the
+    // default board below instead of reporting "nothing".
+  }
+  const r = await fetchJson(`${ESPN_BASE}/${slug}/scoreboard`, fetchImpl, espnOpts);
+  if (!r.ok || !r.json.events) return fail('ESPN', r);
+  return { ok: true, matches: parseEspnEvents(r.json, slug), source: 'ESPN' };
+}
+
+const ESPN_TOP_LEAGUES = new Set(Object.keys(ESPN_LEAGUES));
+
+async function espnSearchTeam(query, fetchImpl = fetch, opts = {}) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, error: 'نام تیم را بگو.', source: 'ESPN' };
+  const english = TEAM_ALIASES[q] || TEAM_ALIASES[q.toLowerCase()] || TEAM_ALIASES[normName(q)] || q;
+  const known = KNOWN_TEAMS[normName(english)];
+  if (known) {
+    return { ok: true, team: { name: known.name, id: known.id, league: known.league }, source: 'ESPN' };
+  }
+  const espnOpts = { ...opts, timeoutMs: opts.timeoutMs || ESPN_TIMEOUT_MS };
+  const r = await fetchJson(`${ESPN_SEARCH_BASE}?query=${encodeURIComponent(english)}`, fetchImpl, espnOpts);
+  if (!r.ok || !r.json.results) return fail('ESPN', r);
+  const teams = [];
+  for (const res of r.json.results || []) {
+    if (res.type !== 'team') continue;
+    for (const c of res.contents || []) teams.push(c);
+  }
+  const isYouthOrWomen = (c) => /women|ladies|\bII\b|U1[789]|U2[01]|youth|reserves/i.test(`${c.displayName || ''} ${c.subtitle || ''} ${c.defaultLeagueSlug || ''}`);
+  const leagueOf = (c) => c.defaultLeagueSlug || ESPN_LEAGUE_NAMES[c.subtitle] || '';
+  const usable = teams.filter((c) => !isYouthOrWomen(c) && ESPN_TOP_LEAGUES.has(leagueOf(c)));
+  if (!usable.length) return { ok: false, error: `تیم «${q}» در ESPN پیدا نشد.`, source: 'ESPN' };
+  const exact = usable.find((c) => normName(c.displayName) === normName(english));
+  const pick = exact || usable[0];
+  const id = String((pick.uid || '').split('~t:')[1] || '');
+  if (!id) return { ok: false, error: `تیم «${q}» در ESPN پیدا نشد.`, source: 'ESPN' };
+  return { ok: true, team: { name: pick.displayName, id, league: leagueOf(pick), leagueName: pick.subtitle || '' }, source: 'ESPN' };
+}
+
+async function espnTeamSchedule(league, teamId, fetchImpl = fetch, opts = {}) {
+  const slug = String(league || '').trim().toLowerCase();
+  const id = String(teamId || '').trim();
+  if (!slug || !id) return { ok: false, error: 'لیگ یا شناسه‌ی تیم مشخص نیست.', source: 'ESPN' };
+  const espnOpts = { ...opts, timeoutMs: opts.timeoutMs || ESPN_TIMEOUT_MS };
+  const r = await fetchJson(`${ESPN_BASE}/${slug}/teams/${id}/schedule`, fetchImpl, espnOpts);
+  if (!r.ok || !r.json.events) return fail('ESPN', r);
+  return { ok: true, matches: parseEspnEvents(r.json, slug), source: 'ESPN' };
+}
+
+// One team's live / next / last match from ESPN, all labelled honestly:
+// live -> the match in progress now; next -> the next scheduled match
+// (score shown as '-', never invented); last -> the most recent
+// finished match. A future or past match is never called live.
+async function espnTeamMatches(query, fetchImpl = fetch, opts = {}) {
+  const resolved = await espnSearchTeam(query, fetchImpl, opts);
+  if (!resolved.ok) return { ...resolved, source: 'ESPN' };
+  const team = resolved.team;
+  const espnOpts = { ...opts, timeoutMs: opts.timeoutMs || ESPN_TIMEOUT_MS };
+  const todayStr = opts.date || fotmobDate();
+  const [today, nearest, sched] = await Promise.all([
+    espnScoreboard(team.league, fetchImpl, { ...espnOpts, dates: todayStr, datesOnly: true }),
+    espnScoreboard(team.league, fetchImpl, { ...espnOpts, dates: null }),
+    espnTeamSchedule(team.league, team.id, fetchImpl, espnOpts),
+  ]);
+  const failed = [];
+  if (!today.ok) failed.push(`ESPN today: ${today.error}`);
+  if (!nearest.ok) failed.push(`ESPN board: ${nearest.error}`);
+  if (!sched.ok) failed.push(`ESPN schedule: ${sched.error}`);
+  const isTeam = (m) => String(m.homeId) === String(team.id) || String(m.awayId) === String(team.id)
+    || normName(m.home).includes(normName(team.name)) || normName(m.away).includes(normName(team.name));
+  const live = (today.ok ? today.matches : []).filter((m) => m.kind === 'live' && isTeam(m));
+  const next = (nearest.ok ? nearest.matches : []).filter((m) => m.kind === 'upcoming' && isTeam(m))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))[0] || null;
+  const last = (sched.ok ? sched.matches : []).filter((m) => m.kind === 'final' && isTeam(m))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] || null;
+  const kind = live.length ? 'live' : next ? 'next' : last ? 'last' : 'none';
+  const matches = live.length ? live : next ? [next] : last ? [last] : [];
+  if (!matches.length) {
+    return { ok: false, error: `برای «${team.name}» نه بازی زنده‌ای هست، نه بازی بعدی و نه نتیجه‌ای.`, failed, source: 'ESPN', team, kind };
+  }
+  const note = kind === 'live' ? 'زنده' : kind === 'next' ? 'بازی بعدی (هنوز شروع نشده)' : 'آخرین بازی (تمام‌شده)';
+  return { ok: true, matches, team, live, next, last, kind, note, failed, source: 'ESPN' };
+}
+
+// A team query — one team, or several named in one message
+// ("بایرن مونیخ هرتابرلین"). Each team is resolved on ESPN and
+// reported with its own live/next/last match; failures are named.
+async function liveScoresForTeams(query, fetchImpl = fetch, opts = {}) {
+  const names = splitTeamNames(query);
+  const targets = names.length ? names : [String(query || '').trim()];
+  const settled = await Promise.all(targets.map((name) => espnTeamMatches(name, fetchImpl, opts)));
+  const results = [];
+  const failed = [];
+  for (let i = 0; i < settled.length; i++) {
+    if (settled[i].ok) results.push(settled[i]);
+    else failed.push(`${targets[i]}: ${settled[i].error}`);
+  }
+  if (!results.length) return { ok: false, error: 'هیچ تیمی پیدا نشد.', failed, source: 'ESPN' };
+  const matches = results.flatMap((r) => r.matches);
+  const teams = results.map((r) => ({ name: r.team.name, id: r.team.id, league: r.team.league, kind: r.kind, live: r.live, next: r.next, last: r.last }));
+  return { ok: true, matches, teams, kind: results.length === 1 ? results[0].kind : 'mixed', source: 'ESPN', failed };
 }
 
 // Fallback chain: FotMob -> SofaScore -> ESPN. Returns the first source
-// that answers, plus the list of sources that failed (named honestly).
+// that answers WITH matches, plus the list of sources that failed
+// (named honestly). The raw query is resolved first: a league slug or
+// league alias goes down the league chain; anything else is a team
+// query and goes to the ESPN team lookup — free text is never sent
+// to ESPN as a league slug (that produced the HTTP 400).
 async function liveScores(fetchImpl = fetch, opts = {}) {
+  const raw = String(opts.team || opts.query || opts.league || '').trim();
+  const league = resolveLeague(raw);
+  if (!league && raw) {
+    return liveScoresForTeams(raw, fetchImpl, opts);
+  }
   const failed = [];
   const fm = await fotmobMatches(opts.date, fetchImpl, opts);
-  if (fm.ok) return { ...fm, failed };
-  failed.push(`FotMob: ${fm.error}`);
+  if (fm.ok && fm.matches && fm.matches.length) return { ...fm, failed };
+  failed.push(`FotMob: ${fm.ok ? 'بدون بازی امروز' : fm.error}`);
   const ss = await sofascoreLive(fetchImpl, opts);
-  if (ss.ok) return { ...ss, failed };
-  failed.push(`SofaScore: ${ss.error}`);
-  const espn = await espnScoreboard(opts.league || 'eng.1', fetchImpl, opts);
+  if (ss.ok && ss.matches && ss.matches.length) return { ...ss, failed };
+  failed.push(`SofaScore: ${ss.ok ? 'بدون بازی زنده' : ss.error}`);
+  const espn = await espnScoreboard(league || 'eng.1', fetchImpl, opts);
   if (espn.ok) return { ...espn, failed };
   failed.push(`ESPN: ${espn.error}`);
   return { ok: false, error: 'هیچ منبعی نتیجه‌ی زنده نداد.', failed, source: 'FotMob/SofaScore/ESPN' };
 }
-
 // ---------------------------------------------------------------------------
 // Radio (worldwide) — radio-browser.info, free community directory.
 // TV: no pirated streams, ever. The bot gives programme/channel info
@@ -869,14 +1286,23 @@ module.exports = {
   parseVarzesh3Html,
   parseTransfermarktHtml,
   tmdbSearchMovie,
+  tmdbSearchPerson,
   tmdbSearchTv,
   tmdbDetails,
   tmdbTvDetails,
   tmdbTrending,
+  recommendFromTaste,
+  TMDB_GENRE_FA,
   tvSchedule,
   fotmobMatches,
   sofascoreLive,
   espnScoreboard,
+  espnSearchTeam,
+  espnTeamSchedule,
+  espnTeamMatches,
+  liveScoresForTeams,
+  resolveLeague,
+  splitTeamNames,
   liveScores,
   searchStations,
   stationsByCountry,

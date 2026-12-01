@@ -2,7 +2,7 @@
 name: film-download-prepare
 description: Prepare a film for download by picking quality and encode and verifying the links before handing it to the downloader.
 source: rebuilt on this VM 2026-12-01 (Mini-Hermes skills completion); original text was box-only, batch A verified 2026-11-22 on the Altare box — this is a rebuild, not the original text.
-status: queued-not-taught
+status: verified-draft
 ---
 
 # Film Download Prepare

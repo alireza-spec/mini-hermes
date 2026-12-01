@@ -177,6 +177,7 @@ async function poll() {
   for (;;) {
     try {
       const r = await tg('getUpdates', { offset, timeout: 30 });
+      if (!r.ok) throw new Error('Telegram API error: ' + (r.description || r.error_code));
       for (const u of r.result || []) {
         offset = u.update_id + 1;
         await handleUpdate(u).catch((e) => console.error('update failed', e.message));

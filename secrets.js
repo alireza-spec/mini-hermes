@@ -84,4 +84,20 @@ function passwordStrength(pw) {
   return { ok: true, length: s.length, score, verdict };
 }
 
-module.exports = { put, get, list, remove, generatePassword, passwordStrength, DEFAULT_TTL_SEC, MAX_TTL_SEC };
+// v6.4 JUDGMENT: memorable passphrases (correct-horse-battery-staple
+// style) — 4-6 words from a fixed list, picked with crypto.randomInt,
+// plus a random 2-digit number so two runs never collide. Pure code,
+// no install, no wordlist download. Words are short common English
+// words (no ambiguous spelling); the passphrase is NOT stored.
+const PASSPHRASE_WORDS = ('apple river stone cloud horse bridge garden window summer winter ocean forest desert meadow valley planet rocket anchor banana cherry copper silver golden silent brave clever gentle happy lucky magic mirror mountain music paper pencil purple orange lemon coffee tea bread butter honey sugar salt pepper tiger lion eagle wolf bear fox deer snake shark whale dolphin monkey panda koala rabbit turtle frog bird fish star moon sun rain snow wind fire earth rock sand leaf tree flower grass seed root spring autumn night day morning evening dream hope love peace smile laugh dance sing story book pen road door key lock bell drum guitar piano violin flute clock watch shoe hat coat shirt dress boots gloves scarf ring gold iron wood glass stone clay silk wool cotton').split(' ');
+
+function generatePassphrase(words, opts) {
+  const n = Math.min(8, Math.max(3, Number(words) || 4));
+  const sep = (opts && opts.separator) || '-';
+  const picked = [];
+  for (let i = 0; i < n; i++) picked.push(PASSPHRASE_WORDS[crypto.randomInt(PASSPHRASE_WORDS.length)]);
+  if (!opts || opts.number !== false) picked.push(String(crypto.randomInt(10)) + String(crypto.randomInt(10)));
+  return { ok: true, kind: 'passphrase', passphrase: picked.join(sep), words: n };
+}
+
+module.exports = { put, get, list, remove, generatePassword, generatePassphrase, passwordStrength, DEFAULT_TTL_SEC, MAX_TTL_SEC };

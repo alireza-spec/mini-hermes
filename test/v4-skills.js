@@ -16,6 +16,13 @@ const TMP = os.tmpdir();
 const stamp = Date.now();
 process.env.WATCHLIST_FILE = path.join(TMP, `mini-hermes-v4-skills-watchlist-${stamp}.json`);
 process.env.SCHEDULES_FILE = path.join(TMP, `mini-hermes-v4-skills-schedules-${stamp}.json`);
+// v6.3: server-file-management lists only inside its allowlisted root
+// (SERVER_FILES_DIR, default cwd). Point the root at this test's /tmp
+// out-dir — set BEFORE requiring skills.js, which reads it at load
+// time — so the list test exercises the real contract. No per-call
+// root override exists, and '..' escapes are still refused.
+const V4_FILES_DIR = path.join(TMP, `mini-hermes-v4-skills-out-${stamp}`);
+process.env.SERVER_FILES_DIR = V4_FILES_DIR;
 process.env.MINI_HERMES_TEST_MOCKS = '1'; // v5: mock gate flag
 process.env.STREAM_MOCK = '1';
 process.env.BROWSER_DRIVER = 'mock';
@@ -41,6 +48,15 @@ function stubFetch(url) {
   } else if (u.includes('duckduckgo')) {
     payload = '<html><body><a class="result__a" href="https://example.com/n1">تیتر خبر تست</a>'
       + '<a class="result__snippet" href="#">متن خبر تست</a></body></html>';
+  } else if (u.includes('image.tmdb.org')) {
+    // v6.3: film-poster downloads the REAL TMDB poster (image.tmdb.org,
+    // no key) — the stub must answer that host, or the fetch 404s. Real
+    // JPEG bytes: SOI + JFIF marker, padded to 2000 so the module's
+    // >=1000-byte + magic-byte sanity check passes. (The old Pollinations
+    // branch below is no longer the poster path; it stays for generateImage.)
+    const img = Buffer.alloc(2000, 0x78);
+    img[0] = 0xff; img[1] = 0xd8; img[2] = 0xff; img[3] = 0xe0;
+    payload = img;
   } else if (u.includes('tmdb') && u.includes('/credits')) {
     payload = body({ cast: [{ name: 'بازیگر تست' }], crew: [{ job: 'Director', name: 'کارگردان تست' }] });
   } else if (u.includes('tmdb') && u.includes('/trending')) {
@@ -65,23 +81,27 @@ function stubFetch(url) {
   });
 }
 
-const CTX = { fetchImpl: stubFetch, userId: 999001, chatId: -100, outDir: path.join(TMP, `mini-hermes-v4-skills-out-${stamp}`) };
+const CTX = { fetchImpl: stubFetch, userId: 999001, chatId: -100, outDir: V4_FILES_DIR };
 fs.mkdirSync(CTX.outDir, { recursive: true });
 
 (async () => {
   // --- 1. Coverage completeness -------------------------------------------
+  // Counts are dynamic: other workers keep adding skills, so the invariant
+  // is "map == disk, totals add up, md rows == disk" — never a hard-coded
+  // total (the old 140 literal went stale at 154).
+  const skillFilesOnDisk = fs.readdirSync(path.join(__dirname, '..', 'skills')).filter((f) => f.endsWith('.md') && f !== 'README.md').length;
   const v = skills.verifyCoverageAgainstDisk();
-  check('coverage: map in sync with skills/ on disk (139 files)', v.inSync && v.files.length === 139,
-    `missing=${JSON.stringify(v.missingEntries)} extra=${JSON.stringify(v.extraEntries)}`);
+  check('coverage: map in sync with skills/ on disk', v.inSync && v.files.length === skillFilesOnDisk,
+    `files=${v.files.length} disk=${skillFilesOnDisk} missing=${JSON.stringify(v.missingEntries)} extra=${JSON.stringify(v.extraEntries)}`);
   const list = skills.listSkills();
-  check('coverage: listSkills totals add up (139 = wired + missing)',
-    list.total === 139 && list.wired + list.missing === 139, `total=${list.total} wired=${list.wired} missing=${list.missing}`);
+  check('coverage: listSkills totals add up (total = wired + missing)',
+    list.total === skillFilesOnDisk && list.wired + list.missing === list.total, `total=${list.total} wired=${list.wired} missing=${list.missing}`);
   check('coverage: every skill file on disk has an entry',
     fs.readdirSync(path.join(__dirname, '..', 'skills')).filter((f) => f.endsWith('.md') && f !== 'README.md')
       .every((f) => list.skills.some((s) => s.name === f.slice(0, -3))));
   const covMd = fs.readFileSync(path.join(__dirname, '..', 'SKILLS_COVERAGE.md'), 'utf8');
   const rows = (covMd.match(/^\| `[a-z0-9-]+` \| (WIRED|MISSING) \|/gm) || []).length;
-  check('coverage: SKILLS_COVERAGE.md has one row per skill (139)', rows === 139, `rows=${rows}`);
+  check('coverage: SKILLS_COVERAGE.md has one row per skill', rows === skillFilesOnDisk, `rows=${rows} disk=${skillFilesOnDisk}`);
   check('coverage: every wired entry names a real module + function',
     list.skills.filter((s) => s.status === 'wired').every((s) => s.module && s.fn));
   check('coverage: every missing entry has a specific Persian reason',
@@ -148,10 +168,15 @@ fs.mkdirSync(CTX.outDir, { recursive: true });
   check('wired: reminders-notes creates a real reminder with an id',
     rem.ok === true && typeof rem.id === 'string', JSON.stringify(rem).slice(0, 200));
 
-  // 3i. website-building (real HTML string)
+  // 3i. website-building (real HTML file on disk, verified — the build
+  // worker's v6.3 shape: {out, files[], output} with HTTP-200 evidence,
+  // no longer a bare `result` string)
   const site = await skills.runSkill('website-building', { title: 'سایت تست v4' }, CTX);
   check('wired: website-building returns real HTML containing the title',
-    site.ok === true && typeof site.result === 'string' && site.result.includes('سایت تست v4'), `len=${site.length}`);
+    site.ok === true && typeof site.out === 'string' && fs.existsSync(site.out)
+      && fs.readFileSync(site.out, 'utf8').includes('سایت تست v4')
+      && Array.isArray(site.files) && site.files[0] && site.files[0].bytes > 0,
+    `out=${site.out} ${JSON.stringify(site).slice(0, 200)}`);
 
   // 3j. game-coding (real game HTML)
   const game = await skills.runSkill('game-coding', { genre: 'runner', title: 'بازی تست v4' }, CTX);
@@ -204,9 +229,15 @@ fs.mkdirSync(CTX.outDir, { recursive: true });
     JSON.stringify(prod).slice(0, 200));
 
   // 3s. product-checking-reviews (stub fetch -> DDG shapes)
+  // v6.3: productReviews now returns its hits in `sources` (with a
+  // numbered `summary`), not `results` — accept either shape, and
+  // require a real source (title + url) as the evidence.
   const rev = await skills.runSkill('product-checking-reviews', { query: 'گوشی تست' }, CTX);
+  const revHits = Array.isArray(rev.results) ? rev.results : rev.sources;
   check('wired: product-checking-reviews returns real review search results',
-    rev.ok === true && Array.isArray(rev.results) && rev.results.length > 0,
+    rev.ok === true && Array.isArray(revHits) && revHits.length > 0
+      && typeof revHits[0].title === 'string' && typeof revHits[0].url === 'string'
+      && typeof rev.summary === 'string' && rev.summary.length > 0,
     JSON.stringify(rev).slice(0, 200));
 
   // 3t. shopping-site-extraction (mock browser page read)
@@ -226,12 +257,15 @@ fs.mkdirSync(CTX.outDir, { recursive: true });
     fm.ok === true && fm.kind === 'files' && Array.isArray(fm.entries),
     JSON.stringify(fm).slice(0, 200));
 
-  // 3w. film-apps-sites-bots (real site HTML + real bot scaffold)
+  // 3w. film-apps-sites-bots (real site HTML file + real bot tarball on
+  // disk — same new build shape; bot kind is 'bot', deliverable app.tar.gz)
   const fsite = await skills.runSkill('film-apps-sites-bots', { title: 'اپ فیلم تست' }, CTX);
   const fbot = await skills.runSkill('film-apps-sites-bots', { title: 'ربات فیلم تست', kind: 'bot' }, CTX);
   check('wired: film-apps-sites-bots builds a real film site and a real film bot scaffold',
-    fsite.ok === true && fsite.result.includes('اپ فیلم تست') && fbot.ok === true && fbot.kind === 'js',
-    `site len=${fsite.length} bot len=${fbot.length}`);
+    fsite.ok === true && typeof fsite.out === 'string' && fs.existsSync(fsite.out)
+      && fs.readFileSync(fsite.out, 'utf8').includes('اپ فیلم تست')
+      && fbot.ok === true && fbot.kind === 'bot' && typeof fbot.out === 'string' && fs.existsSync(fbot.out),
+    `site out=${fsite.out} bot out=${fbot.out}`);
 
   // --- cleanup + verdict ---------------------------------------------------
   try { fs.rmSync(CTX.outDir, { recursive: true, force: true }); } catch { /* ignore */ }

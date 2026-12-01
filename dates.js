@@ -125,7 +125,44 @@ function formatJalali(date) {
   return `${j.day} ${j.monthName} ${j.year}`;
 }
 
+// World clock (v6.3 — time-timezones used to return only the Jalali
+// conversion, despite the name). Pure Intl.DateTimeFormat, no API,
+// no key: one entry per zone with the local time, date and weekday.
+// An unknown zone is reported by name (and skipped), never guessed.
+const WORLD_CLOCK_ZONES = [
+  'Asia/Tehran', 'Asia/Dubai', 'Europe/London', 'Europe/Berlin',
+  'Europe/Paris', 'America/New_York', 'America/Los_Angeles',
+  'Asia/Tokyo', 'Asia/Shanghai', 'Australia/Sydney', 'Asia/Kolkata',
+  'Europe/Moscow',
+];
+
+function worldClock(zones, date = new Date()) {
+  const list = Array.isArray(zones) && zones.length ? zones : WORLD_CLOCK_ZONES;
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return { ok: false, error: 'تاریخ درست نیست.' };
+  const times = [];
+  const invalid = [];
+  for (const zone of list) {
+    try {
+      const time = new Intl.DateTimeFormat('en-GB', {
+        timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false,
+      }).format(d);
+      const day = new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(d);
+      const weekday = new Intl.DateTimeFormat('en-US', { timeZone: zone, weekday: 'long' }).format(d);
+      const tzName = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' }).formatToParts(d)
+        .find((p) => p.type === 'timeZoneName');
+      times.push({ zone, time, date: day, weekday, tzName: tzName ? tzName.value : '' });
+    } catch {
+      invalid.push(String(zone));
+    }
+  }
+  if (!times.length) return { ok: false, error: `هیچ منطقه‌ی زمانی معتبری داده نشد: ${invalid.join('، ')}` };
+  return { ok: true, times, invalidZones: invalid, at: d.toISOString() };
+}
+
 module.exports = {
   gregorianToJalali, jalaliToGregorian, isJalaliLeap, formatJalali,
-  JALALI_MONTHS_FA, GREGORIAN_MONTHS_FA,
+  JALALI_MONTHS_FA, GREGORIAN_MONTHS_FA, worldClock, WORLD_CLOCK_ZONES,
 };

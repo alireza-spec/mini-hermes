@@ -1,0 +1,3318 @@
+[
+  {
+    "id": "photo-editor",
+    "name": "Photo Editor",
+    "description": "Crop, adjust, filter, annotate and layer photos",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "screenshot-studio",
+    "name": "Screenshot Studio",
+    "description": "Frame screenshots with backgrounds, shadows and annotations",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-compress",
+    "name": "Image Compressor",
+    "description": "Make images smaller with a live quality preview",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-convert",
+    "name": "Image Converter",
+    "description": "Convert between PNG, JPEG, WebP and AVIF",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-resize",
+    "name": "Image Resizer",
+    "description": "Resize by pixels or percentage with aspect lock",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-crop",
+    "name": "Image Cropper",
+    "description": "Crop to any aspect ratio, then export",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-rotate",
+    "name": "Image Rotator",
+    "description": "Rotate, flip and straighten images",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-metadata",
+    "name": "Image Metadata",
+    "description": "Inspect EXIF, camera, GPS and dimensions",
+    "category": "images",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "remove-metadata",
+    "name": "Remove Metadata",
+    "description": "Strip EXIF and GPS data without re-encoding",
+    "category": "images",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "image-optimizer",
+    "name": "Image Optimizer",
+    "description": "One-click WebP optimization for the web",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-images",
+    "name": "Batch Image Processor",
+    "description": "Resize, convert and compress many images to a ZIP",
+    "category": "files",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "batch-resize",
+    "name": "Batch Resize",
+    "description": "Resize dozens of images at once",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-convert",
+    "name": "Batch Converter",
+    "description": "Convert many images to one format",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-compress",
+    "name": "Batch Compressor",
+    "description": "Compress a whole folder of images",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-redact",
+    "name": "Blur & Redact",
+    "description": "Hide faces, names and numbers before sharing",
+    "category": "images",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "image-pixelate",
+    "name": "Pixelate",
+    "description": "Pixelate selected areas of an image",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-split",
+    "name": "Image Splitter",
+    "description": "Cut an image into a grid of tiles",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-combine",
+    "name": "Image Combiner",
+    "description": "Join images side by side or stacked",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "contact-sheet",
+    "name": "Contact Sheet",
+    "description": "Lay out many images in a captioned grid",
+    "category": "images",
+    "alsoIn": [
+      "files"
+    ]
+  },
+  {
+    "id": "color-extractor",
+    "name": "Color Extractor",
+    "description": "Pull the dominant colors out of an image",
+    "category": "images",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "image-palette",
+    "name": "Palette from Image",
+    "description": "Turn a photo into a CSS-ready palette",
+    "category": "images",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "image-dimensions",
+    "name": "Image Dimensions",
+    "description": "Width, height, aspect ratio and megapixels",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-compare",
+    "name": "Image Compare",
+    "description": "Compare two images with a slider or difference view",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-watermark",
+    "name": "Image Watermark",
+    "description": "Stamp text across one or many images",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "images-to-pdf",
+    "name": "Images to PDF",
+    "description": "Combine images into a single PDF",
+    "category": "pdf",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "image-filters",
+    "name": "Image Filters",
+    "description": "Apply film looks like Noir, Warm and Matte",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-effects",
+    "name": "Image Effects",
+    "description": "21 effects: duotone, halftone, sketch, emboss, edges, posterize and more",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "grayscale-image",
+    "name": "Grayscale Image",
+    "description": "Convert a photo to black and white",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "sepia-filter",
+    "name": "Sepia Filter",
+    "description": "Warm vintage brown tones",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "invert-image",
+    "name": "Invert Colors",
+    "description": "Negative of an image",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "duotone-generator",
+    "name": "Duotone Effect",
+    "description": "Map shadows and highlights to two colors",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "posterize-image",
+    "name": "Posterize Image",
+    "description": "Reduce to a few color levels",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "threshold-image",
+    "name": "Black & White Threshold",
+    "description": "Pure black and white, adjustable cutoff",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "emboss-image",
+    "name": "Emboss Effect",
+    "description": "Raised relief look",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "edge-detection",
+    "name": "Edge Detection",
+    "description": "Sobel edges: outlines of an image",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "photo-to-sketch",
+    "name": "Photo to Pencil Sketch",
+    "description": "Turn a photo into a pencil drawing",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "halftone-generator",
+    "name": "Halftone Generator",
+    "description": "Comic-style dot screens",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "pixel-art-maker",
+    "name": "Pixelate Image",
+    "description": "Blocky pixel-art look for the whole image",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "colorize-image",
+    "name": "Colorize Image",
+    "description": "Tint a whole image with one color",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "vignette-effect",
+    "name": "Vignette",
+    "description": "Darken the edges to focus attention",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "film-grain",
+    "name": "Film Grain",
+    "description": "Add analog grain and noise",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "blur-image",
+    "name": "Blur Image",
+    "description": "Blur a whole image (for backgrounds)",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "sharpen-image",
+    "name": "Sharpen Image",
+    "description": "Crisper detail",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "gamma-correction",
+    "name": "Gamma Correction",
+    "description": "Brighten or darken midtones",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "hue-shift",
+    "name": "Hue Shift",
+    "description": "Rotate every color around the color wheel",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "solarize-image",
+    "name": "Solarize",
+    "description": "Partially inverted, surreal tones",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-color-blindness",
+    "name": "Color Blindness Check (Image)",
+    "description": "Preview a screenshot or chart under four types of color blindness",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-viewer",
+    "name": "Image Viewer",
+    "description": "Zoom, pan and flip through images with the keyboard",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-transform",
+    "name": "Rotate, Flip & Crop (Batch)",
+    "description": "Rotate, flip, crop to a ratio and frame, one image or hundreds",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-flip",
+    "name": "Image Flipper",
+    "description": "Mirror an image horizontally or vertically",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-rotate",
+    "name": "Batch Rotate",
+    "description": "Rotate or flip many images at once",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-crop",
+    "name": "Batch Crop to Ratio",
+    "description": "Crop many images to 1:1, 4:5, 16:9 and more",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-border",
+    "name": "Add Border & Frame",
+    "description": "Borders, padding, shadows and a background around photos",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "rounded-corners",
+    "name": "Rounded Corners",
+    "description": "Round the corners of any image (transparent PNG)",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "circle-crop",
+    "name": "Circle Crop",
+    "description": "Crop to a circle, for avatars and profile photos",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "screenshot-stitch-vertical",
+    "name": "Stitch Screenshots (Vertical)",
+    "description": "Combine screenshots into one long image",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "screenshot-stitch-horizontal",
+    "name": "Stitch Images (Side by Side)",
+    "description": "Join images left to right",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "browser-mockup",
+    "name": "Browser Mockup",
+    "description": "Put a screenshot in a browser window",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "macos-window-frame",
+    "name": "macOS Window Frame",
+    "description": "Screenshot in a macOS window with traffic lights",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "windows-window-frame",
+    "name": "Windows Window Frame",
+    "description": "Screenshot in a Windows-style title bar",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "phone-mockup",
+    "name": "Phone Mockup",
+    "description": "Screenshot inside a modern phone frame",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "laptop-mockup",
+    "name": "Laptop Mockup",
+    "description": "Screenshot on a laptop screen",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "jpg-to-png",
+    "name": "JPG to PNG",
+    "description": "Convert JPG images to PNG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "png-to-jpg",
+    "name": "PNG to JPG",
+    "description": "Convert PNG images to JPG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "jpg-to-webp",
+    "name": "JPG to WebP",
+    "description": "Convert JPG images to WebP, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "png-to-webp",
+    "name": "PNG to WebP",
+    "description": "Convert PNG images to WebP, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "webp-to-jpg",
+    "name": "WebP to JPG",
+    "description": "Convert WebP images to JPG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "webp-to-png",
+    "name": "WebP to PNG",
+    "description": "Convert WebP images to PNG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "avif-to-jpg",
+    "name": "AVIF to JPG",
+    "description": "Convert AVIF images to JPG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "avif-to-png",
+    "name": "AVIF to PNG",
+    "description": "Convert AVIF images to PNG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "bmp-to-png",
+    "name": "BMP to PNG",
+    "description": "Convert BMP images to PNG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "gif-to-png",
+    "name": "GIF to PNG",
+    "description": "Convert GIF images to PNG, one or many",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "gif-maker",
+    "name": "GIF Maker",
+    "description": "Animated GIFs from a sequence of images",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "favicon-generator",
+    "name": "Favicon Generator",
+    "description": "favicon.ico, PNG favicons, Apple touch and PWA icons from a logo or letter",
+    "category": "images",
+    "alsoIn": [
+      "design",
+      "developer"
+    ]
+  },
+  {
+    "id": "text-favicon",
+    "name": "Letter / Emoji Favicon",
+    "description": "A favicon from a letter, initials or an emoji",
+    "category": "images",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "image-to-ico",
+    "name": "Image to ICO",
+    "description": "Convert PNG, JPG or SVG to a multi-size .ico file",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "app-icon-generator",
+    "name": "App Icon Generator",
+    "description": "Every iOS and Android launcher icon size from one image",
+    "category": "images",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "remove-background",
+    "name": "Remove Solid Background",
+    "description": "Make plain or white backgrounds transparent, logos, products, signatures",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "remove-white-background",
+    "name": "Remove White Background",
+    "description": "Turn white pixels transparent, including inside letters",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "signature-extractor",
+    "name": "Signature Extractor",
+    "description": "Lift a handwritten signature off paper as a transparent PNG",
+    "category": "images",
+    "alsoIn": [
+      "business"
+    ]
+  },
+  {
+    "id": "green-screen-remover",
+    "name": "Green Screen Remover",
+    "description": "Chroma-key green or blue backgrounds with spill suppression",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "meme-generator",
+    "name": "Meme Generator",
+    "description": "Classic top and bottom text on any image",
+    "category": "images",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "add-caption",
+    "name": "Add Caption to Image",
+    "description": "A clean caption bar above or below an image",
+    "category": "images",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "add-text-to-image",
+    "name": "Add Text to Image",
+    "description": "Place text with outline, font and position on a photo",
+    "category": "images",
+    "alsoIn": []
+  },
+  {
+    "id": "image-to-ascii",
+    "name": "Image to ASCII Art",
+    "description": "Text art from an image, plain, Unicode blocks or coloured HTML",
+    "category": "images",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "sprite-sheet-generator",
+    "name": "Sprite Sheet Generator",
+    "description": "Pack icons or frames into one PNG with CSS and JSON",
+    "category": "images",
+    "alsoIn": [
+      "developer",
+      "design"
+    ]
+  },
+  {
+    "id": "placeholder-image",
+    "name": "Placeholder Image Generator",
+    "description": "Dummy images of any size as PNG, JPG, WebP or SVG",
+    "category": "images",
+    "alsoIn": [
+      "developer",
+      "design"
+    ]
+  },
+  {
+    "id": "image-to-base64",
+    "name": "Image to Base64",
+    "description": "Encode an image as a Base64 data URI for HTML or CSS",
+    "category": "images",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "pdf-studio",
+    "name": "PDF Studio",
+    "description": "Organize, annotate, sign and watermark, all in one workspace",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-editor",
+    "name": "PDF Editor",
+    "description": "Add text, images and signatures, fill forms, organize pages and redact PDFs",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-viewer",
+    "name": "PDF Viewer",
+    "description": "Fast, private PDF reading with zoom and search",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-compress",
+    "name": "Compress PDF",
+    "description": "Reduce PDF file size locally",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-merge",
+    "name": "Merge PDF",
+    "description": "Combine multiple PDFs in any order",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-split",
+    "name": "Split PDF",
+    "description": "Split by ranges, every page or every N pages",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-extract",
+    "name": "Extract Pages",
+    "description": "Pick pages and save them as a new PDF",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-to-images",
+    "name": "PDF to Images",
+    "description": "Render pages to PNG or JPEG at any DPI",
+    "category": "pdf",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "pdf-to-text",
+    "name": "PDF to Text",
+    "description": "Extract the text layer from every page",
+    "category": "pdf",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "pdf-inspector",
+    "name": "PDF Metadata",
+    "description": "View and edit title, author and document info",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-remove-metadata",
+    "name": "Remove PDF Metadata",
+    "description": "Strip author, software and XMP metadata",
+    "category": "pdf",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "pdf-size-analyzer",
+    "name": "PDF Size Analyzer",
+    "description": "See what makes a PDF large: images, fonts, pages",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-watermark",
+    "name": "Add Watermark",
+    "description": "Stamp text diagonally across pages",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-page-numbers",
+    "name": "Add Page Numbers",
+    "description": "Number pages with your choice of format and position",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-images",
+    "name": "Extract PDF Images",
+    "description": "Save the images embedded inside a PDF",
+    "category": "pdf",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "pdf-screenshot",
+    "name": "PDF Screenshot",
+    "description": "Capture a region of a page as a crisp PNG",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-delete-blank",
+    "name": "Remove Pages by Range",
+    "description": "Drop page ranges like 2-4, 9",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-compare",
+    "name": "Compare PDFs",
+    "description": "Side-by-side, overlay, blink and difference views with per-page change scores",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-redact",
+    "name": "Redact PDF (secure)",
+    "description": "Black out text so it’s truly removed, search or draw, then flatten",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-header-footer",
+    "name": "PDF Header & Footer",
+    "description": "Add file name, dates and page numbers to the top and bottom",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-add-date",
+    "name": "Add Date to PDF",
+    "description": "Stamp today’s (or any) date on every page",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-bates",
+    "name": "Bates Numbering",
+    "description": "Sequential legal numbering like ACME-000001",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-flatten",
+    "name": "Flatten PDF Form",
+    "description": "Turn filled-in form fields into fixed page content",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-structure",
+    "name": "PDF Structure Inspector",
+    "description": "Version, pages, fonts, attachments, color spaces and annotations",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-page-counter",
+    "name": "PDF Page Counter",
+    "description": "How many pages: plus paper sizes and orientation",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-page-dimensions",
+    "name": "PDF Page Size & Orientation",
+    "description": "Exact size, paper name, rotation and boxes for every page",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-version",
+    "name": "PDF Version Checker",
+    "description": "PDF version, encryption, tagging and fast web view",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-fonts",
+    "name": "PDF Font Inspector",
+    "description": "Which fonts are used, embedded or substituted",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-attachments",
+    "name": "PDF Attachment Extractor",
+    "description": "List and save files embedded inside a PDF",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-color-space",
+    "name": "PDF Color Space Inspector",
+    "description": "Image color spaces (RGB, CMYK, gray) and annotation types",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "text-to-pdf",
+    "name": "Text to PDF",
+    "description": "Turn plain text into a clean, paginated PDF",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-to-pdf",
+    "name": "Markdown to PDF",
+    "description": "Print Markdown as a styled PDF (any language)",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "docx-to-pdf",
+    "name": "Word to PDF",
+    "description": "Convert Word documents (DOCX) to PDF with selectable text",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pptx-to-pdf",
+    "name": "PowerPoint to PDF",
+    "description": "Convert PowerPoint slides (PPTX) to a PDF, one slide per page",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "html-to-pdf",
+    "name": "HTML to PDF",
+    "description": "Print sanitized HTML as a PDF via your browser",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-word-counter",
+    "name": "PDF Word Counter",
+    "description": "Words, characters, reading time and per-page counts",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-to-html",
+    "name": "PDF to HTML",
+    "description": "Convert the text layer into simple semantic HTML",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-presentation",
+    "name": "PDF Presentation Mode",
+    "description": "Full-screen slides with keyboard navigation",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-to-webp",
+    "name": "PDF to WebP",
+    "description": "Render pages as WebP images (where the browser supports it)",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-to-jpg",
+    "name": "PDF to JPG",
+    "description": "Render pages as JPEG images",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-to-png",
+    "name": "PDF to PNG",
+    "description": "Render pages as lossless PNG images",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-extract-odd-even",
+    "name": "Extract Odd or Even Pages",
+    "description": "Split out odd or even pages (e.g. for duplex scans)",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-unlock",
+    "name": "Unlock PDF",
+    "description": "Remove a PDF’s password or printing/copying restrictions",
+    "category": "pdf",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "pdf-protect",
+    "name": "Protect PDF",
+    "description": "Encrypt a PDF with a password (AES-256)",
+    "category": "pdf",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "pdf-change-password",
+    "name": "Change PDF Password",
+    "description": "Replace the password or permissions of a protected PDF",
+    "category": "pdf",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "pdf-restrict",
+    "name": "Restrict PDF Permissions",
+    "description": "Block copying, editing or printing without an open password",
+    "category": "pdf",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "pdf-n-up",
+    "name": "N-up PDF (Pages per Sheet)",
+    "description": "Put 2, 4, 6, 9 or 16 pages on each sheet to save paper",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-booklet",
+    "name": "PDF Booklet Maker",
+    "description": "Impose pages for printing and folding into a booklet",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-crop",
+    "name": "Crop PDF",
+    "description": "Trim page margins, with automatic white-space detection",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-resize",
+    "name": "Resize PDF Pages",
+    "description": "Scale pages to A4, Letter, A3, A5 or Legal",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-margins",
+    "name": "Add Margins to PDF",
+    "description": "Add white space around pages for binding or notes",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-interleave",
+    "name": "Merge Front & Back Scans",
+    "description": "Interleave two PDFs: front 1, back 1, front 2…",
+    "category": "pdf",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-studio",
+    "name": "CSV Studio",
+    "description": "Explore, profile, clean, chart and export tabular data",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "json-studio",
+    "name": "JSON Studio",
+    "description": "Format, validate, explore and convert JSON",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "csv-analyzer",
+    "name": "CSV Analyzer",
+    "description": "Column types, statistics, distributions and outliers",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-cleaner",
+    "name": "CSV Cleaner",
+    "description": "Trim, dedupe, rename, split and convert columns",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-chart",
+    "name": "CSV Charts",
+    "description": "Bar, line, histogram, scatter and pie charts",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-duplicates",
+    "name": "Duplicate Row Finder",
+    "description": "Count and remove exact duplicate rows",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-missing",
+    "name": "Missing Value Analyzer",
+    "description": "Find empty cells per column at a glance",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-split-column",
+    "name": "Column Splitter",
+    "description": "Split one column into several by a delimiter",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-merge-columns",
+    "name": "Column Merger",
+    "description": "Join columns into one with a separator",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-sort-filter",
+    "name": "Sort & Filter Data",
+    "description": "Sort by any column and filter rows instantly",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-to-json",
+    "name": "CSV to JSON",
+    "description": "Turn CSV rows into a JSON array of objects",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "json-to-csv",
+    "name": "JSON to CSV",
+    "description": "Flatten JSON arrays into a spreadsheet",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "json-formatter",
+    "name": "JSON Formatter",
+    "description": "Beautify or minify JSON with your indentation",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "json-validator",
+    "name": "JSON Validator",
+    "description": "Find syntax errors with exact line and column",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "json-viewer",
+    "name": "JSON Viewer",
+    "description": "Collapsible tree view for large documents",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "json-schema",
+    "name": "JSON Schema Generator",
+    "description": "Infer a JSON Schema from sample data",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "json-diff",
+    "name": "JSON Diff",
+    "description": "Compare two JSON documents, key order ignored",
+    "category": "data",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "tsv-to-csv",
+    "name": "TSV to CSV",
+    "description": "Tab-separated to comma-separated, with correct quoting",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-to-tsv",
+    "name": "CSV to TSV",
+    "description": "Comma-separated to tab-separated",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-delimiter-converter",
+    "name": "CSV Delimiter Converter",
+    "description": "Switch between comma, semicolon, tab and pipe",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-validator",
+    "name": "CSV Validator",
+    "description": "Find ragged rows, duplicate headers and parse errors",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-formatter",
+    "name": "CSV Formatter",
+    "description": "Normalize quoting, trim cells and fix line endings",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "statistics-calculator",
+    "name": "Statistics Calculator",
+    "description": "Mean, median, mode, standard deviation, percentiles and outliers",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "standard-deviation",
+    "name": "Standard Deviation Calculator",
+    "description": "Sample and population standard deviation and variance",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "percentile-calculator",
+    "name": "Percentile Calculator",
+    "description": "Quartiles, IQR and P10–P99",
+    "category": "data",
+    "alsoIn": []
+  },
+  {
+    "id": "regex-tester",
+    "name": "Regex Tester",
+    "description": "Live matching, capture groups and replace",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "regex-library",
+    "name": "Regex Patterns",
+    "description": "Ready-made patterns for emails, URLs, dates and more",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "diff-checker",
+    "name": "Diff Checker",
+    "description": "Compare text, JSON or code side by side",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "jwt-decoder",
+    "name": "JWT Decoder",
+    "description": "Decode header and claims, verify HMAC signatures",
+    "category": "developer",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "base64",
+    "name": "Base64 Encoder",
+    "description": "Encode text or files as Base64 and data URLs",
+    "category": "developer",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "base64-decode",
+    "name": "Base64 Decoder",
+    "description": "Decode Base64 back to text or a file",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "url-encoder",
+    "name": "URL Encoder",
+    "description": "Percent-encode text and parse query strings",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "url-decoder",
+    "name": "URL Decoder",
+    "description": "Decode percent-encoded URLs and parameters",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "html-entities",
+    "name": "HTML Encoder",
+    "description": "Escape text as HTML entities",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "html-decode",
+    "name": "HTML Decoder",
+    "description": "Turn &amp; and &#x27; back into characters",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "hash-generator",
+    "name": "Hash Generator",
+    "description": "SHA-1, SHA-256, SHA-384, SHA-512 and HMAC",
+    "category": "developer",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "uuid-generator",
+    "name": "UUID Generator",
+    "description": "Generate UUID v4 and time-ordered v7 IDs",
+    "category": "developer",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "nanoid-generator",
+    "name": "Nano ID Generator",
+    "description": "Short, URL-safe random IDs with custom alphabets",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "timestamp-converter",
+    "name": "Timestamp Converter",
+    "description": "Unix time, ISO 8601 and time zones",
+    "category": "developer",
+    "alsoIn": [
+      "utilities"
+    ]
+  },
+  {
+    "id": "unix-timestamp",
+    "name": "Unix Timestamp",
+    "description": "Current epoch time and conversions",
+    "category": "utilities",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "sql-formatter",
+    "name": "SQL Formatter",
+    "description": "Format and highlight SQL for many dialects",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "sql-minifier",
+    "name": "SQL Minifier",
+    "description": "Collapse SQL onto a single line",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "yaml-formatter",
+    "name": "YAML Formatter",
+    "description": "Validate and format YAML, convert to JSON",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "yaml-json",
+    "name": "YAML ⇄ JSON",
+    "description": "Convert between YAML and JSON both ways",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "xml-formatter",
+    "name": "XML Formatter",
+    "description": "Pretty-print, minify and validate XML",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "xml-validator",
+    "name": "XML Validator",
+    "description": "Check that XML is well-formed",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "cron-helper",
+    "name": "Cron Expression Helper",
+    "description": "Explain cron schedules and preview next runs",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "http-status",
+    "name": "HTTP Status Codes",
+    "description": "Every status code with meaning and usage",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "mime-lookup",
+    "name": "MIME Type Lookup",
+    "description": "Find the MIME type for an extension, or the reverse",
+    "category": "developer",
+    "alsoIn": [
+      "files"
+    ]
+  },
+  {
+    "id": "user-agent",
+    "name": "User-Agent Inspector",
+    "description": "Parse browser, engine, OS and device from a UA string",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "browser-info",
+    "name": "Browser Info",
+    "description": "Screen, features and capabilities of this browser",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "keyboard-tester",
+    "name": "Keyboard Inspector",
+    "description": "See key, code and modifiers for any keypress, plus app shortcuts",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "hex-encoder",
+    "name": "Hex Encoder",
+    "description": "Text to hexadecimal UTF-8 bytes",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "hex-decoder",
+    "name": "Hex Decoder",
+    "description": "Hexadecimal bytes back to text",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "binary-converter",
+    "name": "Text ⇄ Binary",
+    "description": "Text to 8-bit binary and back",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "ascii-converter",
+    "name": "Text ⇄ ASCII Codes",
+    "description": "Characters to decimal byte values and back",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "octal-converter",
+    "name": "Text ⇄ Octal",
+    "description": "Characters to octal byte values",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "unicode-converter",
+    "name": "Unicode Escape Converter",
+    "description": "Text ⇄ \\\\u escapes, code points and back",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "code-point-converter",
+    "name": "Text ⇄ Unicode Code Points",
+    "description": "U+0041 notation for every character",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "base32-encoder",
+    "name": "Base32 Encode / Decode",
+    "description": "RFC 4648 Base32 (used by TOTP secrets)",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "rot13",
+    "name": "ROT13",
+    "description": "The classic letter-rotation cipher",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "morse-code",
+    "name": "Morse Code Translator",
+    "description": "Text ⇄ Morse code",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "unicode-inspector",
+    "name": "Unicode Character Inspector",
+    "description": "Code point, UTF-8/16 bytes and type of every character",
+    "category": "developer",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "json-minifier",
+    "name": "JSON Minifier",
+    "description": "Remove whitespace and see the size saved",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-sort-keys",
+    "name": "JSON Sort Keys",
+    "description": "Alphabetize keys at every level",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-flatten",
+    "name": "JSON Flatten",
+    "description": "Nested objects to dot-path keys",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-unflatten",
+    "name": "JSON Unflatten",
+    "description": "Dot-path keys back to nested JSON",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-escape",
+    "name": "JSON Escape",
+    "description": "Turn text into a JSON string literal",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-unescape",
+    "name": "JSON Unescape",
+    "description": "Turn a JSON string literal back into text",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-path",
+    "name": "JSONPath Tester",
+    "description": "Query JSON with $.store.book[*].title and filters",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "json-to-typescript",
+    "name": "JSON to TypeScript",
+    "description": "Generate interfaces from a JSON sample",
+    "category": "developer",
+    "alsoIn": [
+      "data"
+    ]
+  },
+  {
+    "id": "url-parser",
+    "name": "URL Parser",
+    "description": "Break a URL into protocol, host, path, query and fragment",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "url-cleaner",
+    "name": "URL Cleaner",
+    "description": "Strip utm_, fbclid, gclid and other tracking from links",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "utm-cleaner",
+    "name": "UTM Cleaner",
+    "description": "Remove UTM campaign parameters from a link",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "query-string-builder",
+    "name": "Query String Builder",
+    "description": "Build properly encoded ?key=value strings",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "query-string-parser",
+    "name": "Query String Parser",
+    "description": "See every parameter in a URL, decoded",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "utm-builder",
+    "name": "UTM Link Builder",
+    "description": "Campaign URLs with utm_source, medium and campaign",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "http-client",
+    "name": "HTTP Client",
+    "description": "Send GET, POST, PUT, PATCH and DELETE requests from your browser",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "curl-converter",
+    "name": "cURL Converter",
+    "description": "Turn a cURL command into fetch, Axios, Python, Go or PHP",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "curl-generator",
+    "name": "cURL Generator",
+    "description": "Build a cURL command from a request form",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "fetch-generator",
+    "name": "fetch() Code Generator",
+    "description": "JavaScript fetch code for any request",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "axios-generator",
+    "name": "Axios Code Generator",
+    "description": "Axios request code for any request",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "httpie-generator",
+    "name": "HTTPie Command Generator",
+    "description": "HTTPie commands for any request",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "http-headers-reference",
+    "name": "HTTP Headers Reference",
+    "description": "What every common request and response header does",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "git-commands",
+    "name": "Git Command Reference",
+    "description": "Everyday git commands, with undo recipes",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "ascii-table",
+    "name": "ASCII Table",
+    "description": "All 128 ASCII characters with decimal, hex, octal and binary",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "gitignore-generator",
+    "name": "Gitignore Generator",
+    "description": "Combine templates for Node, Python, Go, Rust, Next.js, IDEs and OSes",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "conventional-commit",
+    "name": "Conventional Commit Builder",
+    "description": "Well-formed commit messages with type, scope and breaking changes",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "git-branch-name",
+    "name": "Git Branch Name Generator",
+    "description": "Clean branch names from a ticket and description",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "semver-calculator",
+    "name": "SemVer Calculator",
+    "description": "Parse, compare and bump versions; check npm ranges",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "semver-parser",
+    "name": "SemVer Parser",
+    "description": "Major, minor, patch, pre-release and build parts",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "github-url-parser",
+    "name": "GitHub URL Parser",
+    "description": "Owner, repo, branch and path, plus raw, clone and ZIP links",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "csv-to-sql",
+    "name": "CSV to SQL INSERT",
+    "description": "INSERT statements (and CREATE TABLE) from CSV",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "json-to-sql",
+    "name": "JSON to SQL INSERT",
+    "description": "INSERT statements from an array of JSON objects",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "sql-insert-generator",
+    "name": "SQL INSERT Generator",
+    "description": "Batch INSERTs for PostgreSQL, MySQL, SQLite and SQL Server",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "sql-in-clause",
+    "name": "SQL IN Clause Generator",
+    "description": "Turn a list of values into IN (…)",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "mock-data-generator",
+    "name": "Mock Data Generator",
+    "description": "Synthetic users, orders and more, JSON, CSV, SQL or TypeScript",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "mock-json",
+    "name": "Mock JSON Generator",
+    "description": "Synthetic JSON records from a schema",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "mock-csv",
+    "name": "Mock CSV Generator",
+    "description": "Synthetic CSV datasets from a schema",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "html-formatter",
+    "name": "HTML Formatter",
+    "description": "Beautify HTML with consistent indentation",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "html-minifier",
+    "name": "HTML Minifier",
+    "description": "Remove whitespace and comments from HTML",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "css-formatter",
+    "name": "CSS Formatter",
+    "description": "Beautify CSS rules and media queries",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "css-minifier",
+    "name": "CSS Minifier",
+    "description": "Smaller CSS with strings and comments handled safely",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "html-playground",
+    "name": "HTML / CSS / JS Playground",
+    "description": "Write code and see it run in a locked-down sandbox",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "css-playground",
+    "name": "CSS Playground",
+    "description": "Try CSS against live HTML",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "javascript-playground",
+    "name": "JavaScript Playground",
+    "description": "Run JavaScript with a console, no network access",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "regex-escape",
+    "name": "Regex Escape",
+    "description": "Escape special characters so text matches literally",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "regex-splitter",
+    "name": "Regex Splitter",
+    "description": "Split text on a regular expression",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "regex-match-extractor",
+    "name": "Regex Match Extractor",
+    "description": "Pull every match or capture group into a list",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "jwt-generator",
+    "name": "JWT Generator / Signer",
+    "description": "Sign JWTs with HS256, RS256, PS256, ES256 or EdDSA",
+    "category": "developer",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "subnet-calculator",
+    "name": "Subnet / CIDR Calculator",
+    "description": "Network, broadcast, host range and mask for any IPv4 CIDR",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "cidr-splitter",
+    "name": "Subnet Splitter",
+    "description": "Divide a network into equal smaller subnets",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "ip-range-to-cidr",
+    "name": "IP Range to CIDR",
+    "description": "The smallest set of CIDR blocks covering a range",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "ipv6-calculator",
+    "name": "IPv6 Calculator",
+    "description": "Compress, expand and analyse IPv6 addresses and prefixes",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "ip-converter",
+    "name": "IP Address Converter",
+    "description": "IPv4 as integer, hex, binary and IPv4-mapped IPv6",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "chmod-calculator",
+    "name": "chmod Calculator",
+    "description": "Unix permissions: checkboxes, octal, symbolic and umask",
+    "category": "developer",
+    "alsoIn": []
+  },
+  {
+    "id": "code-to-image",
+    "name": "Code to Image",
+    "description": "Beautiful highlighted code screenshots for slides and posts",
+    "category": "developer",
+    "alsoIn": [
+      "design",
+      "social"
+    ]
+  },
+  {
+    "id": "markdown-editor",
+    "name": "Markdown Editor",
+    "description": "Write Markdown with a live, sanitized preview",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-preview",
+    "name": "Markdown Preview",
+    "description": "Render a Markdown file full-width",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "text-cleaner",
+    "name": "Text Cleaner",
+    "description": "Trim, dedupe, sort and clean up messy text",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "text-analyzer",
+    "name": "Text Analyzer",
+    "description": "Words, sentences, paragraphs, reading time",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "word-counter",
+    "name": "Word Counter",
+    "description": "Count words as you type or paste",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "character-counter",
+    "name": "Character Counter",
+    "description": "Characters with and without spaces, bytes",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "reading-time",
+    "name": "Reading Time",
+    "description": "Estimate reading and speaking time",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "case-converter",
+    "name": "Case Converter",
+    "description": "UPPER, lower, Title, Sentence and code cases",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "slug-generator",
+    "name": "Slug Generator",
+    "description": "Turn titles into clean URL slugs",
+    "category": "text",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "lorem-ipsum",
+    "name": "Lorem Ipsum",
+    "description": "Placeholder paragraphs, sentences or words",
+    "category": "text",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "text-diff",
+    "name": "Text Diff",
+    "description": "Compare two versions of any text",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "find-replace",
+    "name": "Find & Replace",
+    "description": "Replace text with plain or regex search",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "line-numbers",
+    "name": "Line Numbers",
+    "description": "Add or remove line numbers",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "whitespace-visualizer",
+    "name": "Whitespace Visualizer",
+    "description": "Reveal tabs, NBSPs and invisible characters",
+    "category": "text",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "markdown-to-html",
+    "name": "Markdown to HTML",
+    "description": "Convert Markdown to clean, sanitized HTML",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "html-to-markdown",
+    "name": "HTML to Markdown",
+    "description": "Convert HTML (sanitized first) into Markdown",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-toc",
+    "name": "Markdown TOC Generator",
+    "description": "Table of contents with GitHub-style anchors",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-link-extractor",
+    "name": "Markdown Link Extractor",
+    "description": "Every link, image and reference in a Markdown file",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-formatter",
+    "name": "Markdown Formatter",
+    "description": "Consistent headings, bullets and spacing",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "duplicate-word-finder",
+    "name": "Duplicate Word Finder",
+    "description": "Overused words and accidental doubles like “the the”",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "repeated-phrase-finder",
+    "name": "Repeated Phrase Finder",
+    "description": "Phrases you used more than once",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "sentence-counter",
+    "name": "Sentence Counter",
+    "description": "Sentences, average length and readability",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "paragraph-counter",
+    "name": "Paragraph Counter",
+    "description": "How many paragraphs, words per paragraph",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "line-counter",
+    "name": "Line Counter",
+    "description": "Lines, blank lines and the longest line",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "markdown-diff",
+    "name": "Markdown Diff",
+    "description": "Compare two Markdown documents line by line",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "fancy-text-generator",
+    "name": "Fancy Text Generator",
+    "description": "30 Unicode styles: bold, script, bubbles, upside-down, that paste anywhere",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "bold-text-generator",
+    "name": "Bold Text Generator",
+    "description": "𝐁𝐨𝐥𝐝 Unicode text for posts and bios",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "italic-text-generator",
+    "name": "Italic Text Generator",
+    "description": "𝘐𝘵𝘢𝘭𝘪𝘤 Unicode text that pastes anywhere",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "cursive-text-generator",
+    "name": "Cursive Text Generator",
+    "description": "𝒮𝒸𝓇𝒾𝓅𝓉 and cursive Unicode letters",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "strikethrough-text",
+    "name": "Strikethrough Text",
+    "description": "S̶t̶r̶i̶k̶e̶ through text with combining marks",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "upside-down-text",
+    "name": "Upside Down Text",
+    "description": "Flip text upside down (ʇxǝʇ uʍop ǝpısdn)",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "small-caps-text",
+    "name": "Small Caps Text",
+    "description": "sᴍᴀʟʟ ᴄᴀᴘs Unicode text",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "bubble-text",
+    "name": "Bubble Text",
+    "description": "Ⓒⓘⓡⓒⓛⓔⓓ and squared letters",
+    "category": "text",
+    "alsoIn": [
+      "social"
+    ]
+  },
+  {
+    "id": "fancy-to-plain-text",
+    "name": "Fancy Text to Plain Text",
+    "description": "Turn Unicode-styled text back into normal letters",
+    "category": "text",
+    "alsoIn": []
+  },
+  {
+    "id": "color-tools",
+    "name": "Color Picker",
+    "description": "Pick and convert HEX, RGB, HSL, HSV and OKLCH",
+    "category": "design",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "palette-generator",
+    "name": "Palette Generator",
+    "description": "Harmonies, shades, tints and full scales",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "gradient-generator",
+    "name": "Gradient Generator",
+    "description": "Linear, radial and conic CSS gradients",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "css-shadow",
+    "name": "Shadow Generator",
+    "description": "Layered CSS box-shadows with live preview",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "border-radius",
+    "name": "Border Radius",
+    "description": "Per-corner border-radius CSS",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "contrast-checker",
+    "name": "Contrast Checker",
+    "description": "WCAG 2 contrast ratio for text and UI",
+    "category": "design",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "type-scale",
+    "name": "Type Scale",
+    "description": "Modular typographic scale as CSS",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "font-pairing",
+    "name": "Font Pairing",
+    "description": "Try heading and body font combinations",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "font-inspector",
+    "name": "Font Preview",
+    "description": "Preview local font files and type specimens",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "svg-tools",
+    "name": "SVG Viewer",
+    "description": "Preview and inspect SVG safely",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "svg-optimizer",
+    "name": "SVG Optimizer",
+    "description": "Minify SVG and strip editor metadata",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "svg-to-png",
+    "name": "SVG to PNG",
+    "description": "Rasterize SVG at any size",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "svg-inspector",
+    "name": "SVG Inspector",
+    "description": "viewBox, dimensions, elements and safety report",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "aspect-ratio",
+    "name": "Aspect Ratio Calculator",
+    "description": "Calculate and scale dimensions by ratio",
+    "category": "utilities",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "spacing-calculator",
+    "name": "Spacing Calculator",
+    "description": "px ⇄ rem and spacing scales as CSS tokens",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "text-shadow-generator",
+    "name": "Text Shadow Generator",
+    "description": "Layered, 3D and neo-brutal text shadows",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "glassmorphism-generator",
+    "name": "Glassmorphism Generator",
+    "description": "Frosted-glass cards with backdrop blur",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "neumorphism-generator",
+    "name": "Neumorphism Generator",
+    "description": "Soft UI surfaces: flat, concave, convex, pressed",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "neo-brutalism-generator",
+    "name": "Neo-Brutalism Generator",
+    "description": "Thick borders, hard shadows and tactile states",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "css-button-generator",
+    "name": "CSS Button Generator",
+    "description": "Solid, outline, soft and neo-brutal buttons with hover states",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "css-blob-generator",
+    "name": "CSS Blob Generator",
+    "description": "Organic blob shapes with pure border-radius",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "css-noise-generator",
+    "name": "CSS Noise Generator",
+    "description": "Grain texture as a tiny inline SVG",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "clamp-generator",
+    "name": "CSS clamp() Generator",
+    "description": "Fluid font sizes and spacing between two viewport widths",
+    "category": "design",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "responsive-font-calculator",
+    "name": "Responsive Font Calculator",
+    "description": "Font size that scales with the viewport, as clamp()",
+    "category": "design",
+    "alsoIn": []
+  },
+  {
+    "id": "color-blindness-simulator",
+    "name": "Color Blindness Simulator",
+    "description": "See images and palettes as people with color vision deficiencies do",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "background-generator",
+    "name": "Background Generator",
+    "description": "Wallpapers: mesh, gradients, noise and patterns at any size",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "mesh-gradient-generator",
+    "name": "Mesh Gradient Generator",
+    "description": "Soft, blended multi-color gradients",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "pattern-generator",
+    "name": "Pattern Generator",
+    "description": "Dots, grids, stripes, waves, checks and geometric patterns",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "noise-texture-generator",
+    "name": "Noise Texture Generator",
+    "description": "Grainy textures as PNG",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "css-pattern-generator",
+    "name": "CSS Pattern Generator",
+    "description": "Patterns you can copy as pure CSS backgrounds",
+    "category": "design",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "file-inspector",
+    "name": "File Inspector",
+    "description": "Type, signature, metadata and hex for any file",
+    "category": "files",
+    "alsoIn": [
+      "security"
+    ]
+  },
+  {
+    "id": "zip-tool",
+    "name": "ZIP Extractor",
+    "description": "Browse a ZIP and extract selected files",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "zip-create",
+    "name": "ZIP Creator",
+    "description": "Bundle files and folders into a ZIP",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "file-type-detector",
+    "name": "File Type Detector",
+    "description": "Identify a file by its contents, not its name",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "file-size-analyzer",
+    "name": "File Size Analyzer",
+    "description": "See what takes up space in a folder",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "batch-rename",
+    "name": "Batch Rename",
+    "description": "Rename many files with patterns, then download as ZIP",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "duplicate-files",
+    "name": "Duplicate File Finder",
+    "description": "Find identical files by content hash",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "file-compare",
+    "name": "File Compare",
+    "description": "Check whether two files are byte-for-byte identical",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "folder-inspector",
+    "name": "Folder Overview",
+    "description": "Count files by type across a dropped folder",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "zip-browser",
+    "name": "Archive Browser",
+    "description": "Look inside ZIP files without extracting",
+    "category": "files",
+    "alsoIn": []
+  },
+  {
+    "id": "hex-viewer",
+    "name": "Hex Viewer",
+    "description": "Raw bytes of any file in hex and ASCII, with search and an inspector",
+    "category": "files",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "unit-converter",
+    "name": "Unit Converter",
+    "description": "Length, mass, temperature, data, speed and more",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "percentage-calculator",
+    "name": "Percentage Calculator",
+    "description": "Percent of, what percent, change and difference",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "percentage-change",
+    "name": "Percentage Change",
+    "description": "Increase or decrease between two values",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "ratio-calculator",
+    "name": "Ratio Calculator",
+    "description": "Simplify ratios and solve a : b = c : x",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "compound-interest",
+    "name": "Compound Interest",
+    "description": "Growth with contributions, year by year",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "cagr-calculator",
+    "name": "CAGR Calculator",
+    "description": "Compound annual growth rate between two values",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "loan-calculator",
+    "name": "Loan Calculator",
+    "description": "Monthly payment, total interest and amortization",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "emi-calculator",
+    "name": "EMI Calculator",
+    "description": "Equated monthly installment for any loan",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "discount-calculator",
+    "name": "Discount Calculator",
+    "description": "Sale price, savings and stacked discounts",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "tip-calculator",
+    "name": "Tip Calculator",
+    "description": "Tip and split the bill",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "time-calculator",
+    "name": "Time Calculator",
+    "description": "Add and subtract hours, minutes and seconds",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "date-difference",
+    "name": "Date Difference",
+    "description": "Days, weeks and business days between dates",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "timezone-converter",
+    "name": "Time Zone Converter",
+    "description": "Compare a moment across time zones",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "dpi-calculator",
+    "name": "DPI & Print Size",
+    "description": "Pixels, inches and DPI for printing",
+    "category": "utilities",
+    "alsoIn": [
+      "design"
+    ]
+  },
+  {
+    "id": "resolution-calculator",
+    "name": "Resolution Calculator",
+    "description": "Megapixels, aspect ratio and pixel density",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "scientific-calculator",
+    "name": "Scientific Calculator",
+    "description": "Trigonometry, logs, powers, factorials and history",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "split-bill",
+    "name": "Split Bill Calculator",
+    "description": "Split a bill and tip between people",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "proportion-calculator",
+    "name": "Proportion Calculator",
+    "description": "Solve a : b = c : x and simplify ratios",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "mortgage-calculator",
+    "name": "Mortgage Calculator",
+    "description": "Monthly payment, total interest and amortization",
+    "category": "utilities",
+    "alsoIn": [
+      "business"
+    ]
+  },
+  {
+    "id": "world-clock",
+    "name": "World Clock",
+    "description": "Current time across cities and time zones",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "qr-generator",
+    "name": "QR Code Generator",
+    "description": "Links, text, Wi-Fi, contacts and more, PNG or SVG",
+    "category": "utilities",
+    "alsoIn": [
+      "business",
+      "social"
+    ]
+  },
+  {
+    "id": "wifi-qr",
+    "name": "Wi-Fi QR Code",
+    "description": "Let guests join your Wi-Fi by scanning",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "vcard-qr",
+    "name": "Contact QR Code (vCard)",
+    "description": "A scannable business card",
+    "category": "utilities",
+    "alsoIn": [
+      "business"
+    ]
+  },
+  {
+    "id": "qr-scanner",
+    "name": "QR Code Scanner",
+    "description": "Read QR codes from images, screenshots or your camera",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "barcode-generator",
+    "name": "Barcode Generator",
+    "description": "Code 128, EAN-13, UPC-A, EAN-8 and Code 39",
+    "category": "utilities",
+    "alsoIn": [
+      "business"
+    ]
+  },
+  {
+    "id": "ean-barcode",
+    "name": "EAN-13 Barcode",
+    "description": "Retail product barcodes with automatic check digit",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "upc-barcode",
+    "name": "UPC-A Barcode",
+    "description": "US/Canada retail barcodes",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "week-number",
+    "name": "Week Number",
+    "description": "ISO week number, day of year and week date ranges",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "iso-8601-formatter",
+    "name": "ISO 8601 Formatter",
+    "description": "A date in ISO 8601, RFC 2822, Unix and more",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "relative-time",
+    "name": "Relative Time",
+    "description": "“3 days ago” or “in 2 hours” for any date",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "countdown-timer",
+    "name": "Countdown",
+    "description": "Live countdown to (or time since) any date",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "duration-calculator",
+    "name": "Duration Calculator",
+    "description": "Add durations like 1h 30m + 2:20:00, convert to ISO 8601",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "working-days",
+    "name": "Working Days Calculator",
+    "description": "Business days between dates, skipping weekends and holidays",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "add-days",
+    "name": "Add / Subtract Days",
+    "description": "The date N days before or after another",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "random-number",
+    "name": "Random Number Generator",
+    "description": "Secure random numbers in any range, unique or sorted",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "random-color",
+    "name": "Random Color Generator",
+    "description": "Random colors with HEX, RGB and HSL",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "random-name",
+    "name": "Random Name Generator",
+    "description": "Made-up names and usernames for testing",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "random-picker",
+    "name": "Random Picker",
+    "description": "Pick winners or shuffle a list fairly",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "dice-roller",
+    "name": "Dice Roller & Coin Flip",
+    "description": "Roll any dice (d4–d100) or flip a coin",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "number-base-converter",
+    "name": "Number Base Converter",
+    "description": "Binary, octal, decimal, hex and any base 2–36, any size",
+    "category": "utilities",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "roman-numerals",
+    "name": "Roman Numeral Converter",
+    "description": "Numbers to Roman numerals and back (1–3999)",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "number-to-words",
+    "name": "Number to Words",
+    "description": "Write any number out in English words",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "amount-in-words",
+    "name": "Amount in Words (Cheque Writer)",
+    "description": "Money amounts written out for cheques and invoices",
+    "category": "utilities",
+    "alsoIn": [
+      "business"
+    ]
+  },
+  {
+    "id": "stopwatch",
+    "name": "Stopwatch",
+    "description": "Precise stopwatch with lap times",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "timer",
+    "name": "Countdown Timer",
+    "description": "Minutes-and-seconds timer with an alarm",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "pomodoro-timer",
+    "name": "Pomodoro Timer",
+    "description": "Focus and break rounds (25/5/15) with sound",
+    "category": "utilities",
+    "alsoIn": []
+  },
+  {
+    "id": "password-generator",
+    "name": "Password Generator",
+    "description": "Strong random passwords with entropy estimate",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "passphrase-generator",
+    "name": "Passphrase Generator",
+    "description": "Memorable multi-word passphrases",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "random-string",
+    "name": "Random String Generator",
+    "description": "Random strings from any character set",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "secret-generator",
+    "name": "Secret Key Generator",
+    "description": "256-bit keys as hex, Base64 or Base64URL",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "exif-viewer",
+    "name": "EXIF Viewer",
+    "description": "See exactly what your photos reveal",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "exif-remover",
+    "name": "EXIF Remover",
+    "description": "Remove location and camera data from photos",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "text-redactor",
+    "name": "Text Redactor",
+    "description": "Black out emails, phone numbers, cards and names",
+    "category": "security",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "jwt-inspect",
+    "name": "Token Inspector",
+    "description": "Check a JWT’s claims and expiry before using it",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "random-hex",
+    "name": "Random Hex Generator",
+    "description": "Secure random hexadecimal strings",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "random-base64",
+    "name": "Random Base64 / Key Generator",
+    "description": "Secure random bytes as hex, Base64 and Base64URL",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "pin-generator",
+    "name": "PIN Generator",
+    "description": "Random numeric PINs",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "file-hash",
+    "name": "File Hash / Checksum",
+    "description": "SHA-256, SHA-384, SHA-512 and SHA-1 of any file, verify downloads",
+    "category": "security",
+    "alsoIn": []
+  },
+  {
+    "id": "encrypt-file",
+    "name": "Encrypt File",
+    "description": "Lock any file with a password (AES-256-GCM)",
+    "category": "security",
+    "alsoIn": [
+      "files"
+    ]
+  },
+  {
+    "id": "decrypt-file",
+    "name": "Decrypt File",
+    "description": "Open a .enc file encrypted with Encrypt File",
+    "category": "security",
+    "alsoIn": [
+      "files"
+    ]
+  },
+  {
+    "id": "encrypt-text",
+    "name": "Encrypt Text",
+    "description": "Turn a message into password-protected Base64",
+    "category": "security",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "decrypt-text",
+    "name": "Decrypt Text",
+    "description": "Read a message encrypted with Encrypt Text",
+    "category": "security",
+    "alsoIn": [
+      "text"
+    ]
+  },
+  {
+    "id": "totp-generator",
+    "name": "2FA Code Generator (TOTP)",
+    "description": "Live authenticator codes from a secret or otpauth:// link, plus setup QR codes",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "key-pair-generator",
+    "name": "Key Pair Generator",
+    "description": "Ed25519, RSA and ECDSA keys as OpenSSH, PEM and JWK",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "ssh-key-generator",
+    "name": "SSH Key Generator",
+    "description": "id_ed25519 / id_rsa key pairs ready for ~/.ssh and GitHub",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "rsa-key-generator",
+    "name": "RSA Key Generator",
+    "description": "2048–4096-bit RSA keys in PEM (SPKI / PKCS#8)",
+    "category": "security",
+    "alsoIn": [
+      "developer"
+    ]
+  },
+  {
+    "id": "audio-inspector",
+    "name": "Audio Inspector",
+    "description": "Format, duration, sample rate, tags and waveform",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-waveform",
+    "name": "Waveform Viewer",
+    "description": "Render a waveform image for any audio file",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-trimmer",
+    "name": "Audio Trimmer",
+    "description": "Cut a section of audio and save it as WAV",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-inspector",
+    "name": "Video Metadata",
+    "description": "Duration, resolution and frame preview",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-frames",
+    "name": "Video Frame Extractor",
+    "description": "Save frames at any time or interval as images",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-thumbnails",
+    "name": "Video Thumbnails",
+    "description": "A grid of evenly spaced thumbnails from a video",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-to-gif",
+    "name": "Video to GIF",
+    "description": "Turn a short clip into an animated GIF",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "gif-frames",
+    "name": "GIF Frame Extractor",
+    "description": "Split an animated GIF into individual frames",
+    "category": "media",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "audio-spectrogram",
+    "name": "Audio Spectrogram",
+    "description": "See frequencies over time; find the dominant pitch",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "extract-audio",
+    "name": "Extract Audio from Video",
+    "description": "Save a video’s soundtrack as WAV (trim and fade optional)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-volume",
+    "name": "Change Audio Volume",
+    "description": "Make audio louder or quieter, with fades",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-fade",
+    "name": "Audio Fade In / Out",
+    "description": "Add smooth fades to a clip",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-trim",
+    "name": "Trim Video",
+    "description": "Cut a clip out of a video and save it (re-encoded in real time)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-crop",
+    "name": "Crop Video",
+    "description": "Crop to 1:1, 9:16, 4:5 or 16:9",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-compress",
+    "name": "Compress Video",
+    "description": "Smaller video by lowering resolution and bitrate",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-resize",
+    "name": "Resize Video",
+    "description": "Scale a video down to any size",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "mute-video",
+    "name": "Remove Audio from Video",
+    "description": "A silent copy of your video",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "gif-maker-media",
+    "name": "Images to GIF",
+    "description": "Turn a set of images into an animated GIF",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "screen-recorder",
+    "name": "Screen Recorder",
+    "description": "Record your screen, a window or a tab, with mic and system audio",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "webcam-recorder",
+    "name": "Webcam Recorder",
+    "description": "Record video from your camera and microphone",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "voice-recorder",
+    "name": "Voice Recorder",
+    "description": "Record audio from your microphone, save as WebM/M4A or WAV",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "webcam-photo",
+    "name": "Webcam Photo",
+    "description": "Take photos with your camera, with a countdown",
+    "category": "media",
+    "alsoIn": [
+      "images"
+    ]
+  },
+  {
+    "id": "audio-speed",
+    "name": "Change Audio Speed",
+    "description": "Speed up or slow down audio (pitch follows, like a tape)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-tempo",
+    "name": "Change Tempo (Keep Pitch)",
+    "description": "Faster or slower audio without the chipmunk effect",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-pitch",
+    "name": "Pitch Shifter",
+    "description": "Shift pitch up or down in semitones, keeping the length",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "reverse-audio",
+    "name": "Reverse Audio",
+    "description": "Play a recording backwards",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "normalize-audio",
+    "name": "Normalize Audio",
+    "description": "Raise the level so the loudest peak hits a target",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "remove-silence",
+    "name": "Remove Silence",
+    "description": "Cut long pauses and trim silent starts and ends",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "stereo-to-mono",
+    "name": "Stereo ↔ Mono",
+    "description": "Mix to mono, duplicate to stereo, swap or extract channels",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-converter",
+    "name": "Audio to WAV Converter",
+    "description": "Convert MP3, M4A, Ogg, FLAC or video audio to WAV (16/24/32-bit, any sample rate)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "audio-joiner",
+    "name": "Audio Joiner",
+    "description": "Merge several audio files into one, with gaps or crossfades",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "tone-generator",
+    "name": "Tone Generator",
+    "description": "Sine, square, saw and triangle tones at any frequency",
+    "category": "media",
+    "alsoIn": [
+      "utilities"
+    ]
+  },
+  {
+    "id": "noise-generator",
+    "name": "White / Pink / Brown Noise",
+    "description": "Noise for focus, sleep or acoustic testing",
+    "category": "media",
+    "alsoIn": [
+      "utilities"
+    ]
+  },
+  {
+    "id": "frequency-sweep",
+    "name": "Frequency Sweep",
+    "description": "A tone gliding from low to high, test speakers and hearing",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "binaural-beats",
+    "name": "Binaural Beats",
+    "description": "Slightly different tones in each ear (headphones)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "dtmf-generator",
+    "name": "DTMF Tone Generator",
+    "description": "Telephone keypad tones for any number",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "metronome",
+    "name": "Metronome",
+    "description": "Accurate clicks with accents, 30–260 BPM",
+    "category": "media",
+    "alsoIn": [
+      "utilities"
+    ]
+  },
+  {
+    "id": "video-rotate",
+    "name": "Rotate / Flip Video",
+    "description": "Turn a sideways video upright or mirror it",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-speed",
+    "name": "Change Video Speed",
+    "description": "Speed up or slow down a video (audio pitch is kept)",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "video-converter",
+    "name": "Video Converter (WebM / MP4)",
+    "description": "Re-encode a video to WebM or MP4, whatever this browser can encode",
+    "category": "media",
+    "alsoIn": []
+  },
+  {
+    "id": "invoice-hours",
+    "name": "Timesheet to Invoice",
+    "description": "Turn hours × rate into an invoice",
+    "category": "business",
+    "alsoIn": []
+  },
+  {
+    "id": "social-character-counter",
+    "name": "Social Character Counter",
+    "description": "Live limits for X, Instagram, LinkedIn, TikTok, YouTube, SEO and SMS",
+    "category": "social",
+    "alsoIn": []
+  },
+  {
+    "id": "caption-formatter",
+    "name": "Caption Formatter",
+    "description": "Instagram-safe line breaks and tidy hashtags",
+    "category": "social",
+    "alsoIn": []
+  },
+  {
+    "id": "line-break-formatter",
+    "name": "Line Break Formatter",
+    "description": "Keep blank lines in Instagram and LinkedIn posts",
+    "category": "social",
+    "alsoIn": []
+  },
+  {
+    "id": "hashtag-formatter",
+    "name": "Hashtag Formatter",
+    "description": "Turn words into clean, unique #CamelCase hashtags",
+    "category": "social",
+    "alsoIn": []
+  },
+  {
+    "id": "thread-splitter",
+    "name": "Thread Splitter",
+    "description": "Split long text into numbered posts for X, Threads, Bluesky or Mastodon",
+    "category": "social",
+    "alsoIn": []
+  },
+  {
+    "id": "pdf-rotate",
+    "name": "Rotate PDF",
+    "description": "Turn individual pages or all of them.",
+    "category": "pdf",
+    "alsoIn": []
+  }
+]

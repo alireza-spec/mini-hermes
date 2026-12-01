@@ -2,7 +2,7 @@
 name: link-health-check
 description: Check whether download and stream links are alive, and report the dead ones.
 source: rebuilt on this VM 2026-12-01 (Mini-Hermes skills completion); original text was box-only, batch B verified 2026-11-22 on the Altare box — this is a rebuild, not the original text.
-status: queued-not-taught
+status: verified-draft
 ---
 
 # Link Health Check

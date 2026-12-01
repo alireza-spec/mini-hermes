@@ -2,7 +2,7 @@
 name: audio-news
 description: Deliver the news as audio, read aloud in Persian, at a steady volume.
 source: rebuilt on this VM 2026-12-01 (Mini-Hermes skills completion); original text was box-only, batch AC verified 2026-11-25 on the Altare box — this is a rebuild, not the original text.
-status: queued-not-taught
+status: verified-draft
 ---
 
 # Audio News

@@ -92,6 +92,16 @@ class Scheduler {
     return this.store.notes[String(userId)] || [];
   }
 
+  // v6.4 JUDGMENT: find notes back — case-insensitive substring over
+  // the user's own notes (Persian + Latin). Read-only, no approval.
+  searchNotes(userId, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return { ok: false, error: 'کلمه‌ی جست‌وجو را بگو.' };
+    const notes = this.listNotes(userId);
+    const hits = notes.filter((n) => String(n.text || '').toLowerCase().includes(q));
+    return { ok: true, query: String(query || '').trim(), count: hits.length, total: notes.length, notes: hits };
+  }
+
   addWatcher(userId, chatId, kind, target, label) {
     if (!['page', 'price'].includes(kind)) return { ok: false, error: 'نوع دیده‌بان باید page یا price باشد.' };
     if (!/^https?:\/\//.test(target || '')) return { ok: false, error: 'آدرس درست نیست.' };

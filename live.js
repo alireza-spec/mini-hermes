@@ -199,6 +199,28 @@ async function searchNews(topic, fetchImpl = fetch, opts = {}) {
   return searchWeb(`${topic} اخبار`, fetchImpl, opts);
 }
 
+// Per-skill news queries (v6.3): the five news skills used to call
+// the identical searchNews() with the same query, so they were five
+// names for one search. Each skill now appends its own filter, and
+// the returned object names the skill + the exact query sent, so a
+// caller can tell the five apart. 'news-all-fields' keeps the plain
+// query (all fields, no filter); the others narrow it.
+const NEWS_SKILL_QUERIES = {
+  'news-all-fields': '',
+  'news-gathering-sources': 'منابع خبری',
+  'news-updates-sources': 'آخرین خبر',
+  'news-understanding-topics': 'تحلیل موضوع',
+  'visual-video-news': 'ویدیو',
+};
+
+async function searchNewsBySkill(skill, topic, fetchImpl = fetch, opts = {}) {
+  const t = String(topic || '').trim() || 'ایران';
+  const suffix = NEWS_SKILL_QUERIES[String(skill || '').trim()] ?? '';
+  const query = suffix ? `${t} ${suffix} اخبار` : `${t} اخبار`;
+  const r = await searchWeb(query, fetchImpl, opts);
+  return { ...r, skill: String(skill || ''), query };
+}
+
 // WMO weather codes -> short Persian descriptions.
 const WMO_FA = {
   0: 'آسمان صاف', 1: 'تقریباً صاف', 2: 'نیمه‌ابری', 3: 'ابری',
@@ -410,6 +432,38 @@ async function getWeather(city, fetchImpl = fetch, opts = {}) {
   };
 }
 
+// 7-day daily forecast (v6.3 — weather-analysis-forecast used to
+// return current weather only, despite the name). Same geocoding
+// chain as getWeather, then one Open-Meteo daily call: max/min
+// temperature, precipitation probability and weather code per day.
+// Dates are Gregorian ISO (the caller formats Jalali via dates.js).
+async function getWeatherForecast(city, fetchImpl = fetch, opts = {}) {
+  const name = String(city || '').trim();
+  if (!name) return { ok: false, error: 'نام شهر را بگو.', source: 'Open-Meteo' };
+  const geo = await geocodePlace(name, fetchImpl, opts);
+  if (!geo.ok) return { ok: false, error: geo.error, source: 'Open-Meteo' };
+  const days = opts.days && Number(opts.days) >= 1 && Number(opts.days) <= 16 ? Math.floor(Number(opts.days)) : 7;
+  const fc = await fetchJson(
+    `${METEO_BASE}/v1/forecast?latitude=${geo.lat}&longitude=${geo.lon}`
+    + `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code&forecast_days=${days}&timezone=Asia%2FTehran`,
+    fetchImpl, opts.timeoutMs,
+  );
+  if (!fc.ok || !fc.json.daily || !Array.isArray(fc.json.daily.time)) {
+    return { ok: false, error: `مکان «${geo.name}» پیدا شد ولی پیش‌بینی آب‌وهوا جواب نداد.`, source: 'Open-Meteo' };
+  }
+  const d = fc.json.daily;
+  const out = (d.time || []).map((date, i) => ({
+    date,
+    max: d.temperature_2m_max ? d.temperature_2m_max[i] : null,
+    min: d.temperature_2m_min ? d.temperature_2m_min[i] : null,
+    precipProb: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null,
+    code: d.weather_code ? d.weather_code[i] : null,
+    description: d.weather_code ? wmoFa(d.weather_code[i]) : 'نامشخص',
+  }));
+  if (!out.length) return { ok: false, error: 'پیش‌بینی آب‌وهوا خالی برگشت.', source: 'Open-Meteo' };
+  return { ok: true, source: 'Open-Meteo', geoSource: geo.source, city: geo.name, country: geo.country || '', days: out };
+}
+
 // Dollar price (USD/IRR, Tehran free market) from TGJU's public summary
 // API. The API returns the daily history table; the first row is the
 // latest day. Columns: [open, low, high, close, change, change%,
@@ -586,11 +640,14 @@ module.exports = {
   sourceStamp,
   searchWeb,
   searchNews,
+  searchNewsBySkill,
+  NEWS_SKILL_QUERIES,
   parseDdgLite,
   parseDdgHtml,
   parseBingRss,
   unwrapDdgLink,
   getWeather,
+  getWeatherForecast,
   geocodePlace,
   normalizeFaName,
   FA_CITY_ALIASES,

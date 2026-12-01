@@ -85,8 +85,12 @@ check('MODEL_CANDIDATES does NOT include gemini-2.0-flash', !/MODEL_CANDIDATES =
 check('probe blacklists 404 models (PROBE_DEAD)', /PROBE_DEAD\.add\(model\)/.test(src));
 check('probe retries 429/503 once (attempt loop)', /attempt < 2/.test(src) && /r\.status === 429 \|\| r\.status === 503/.test(src));
 
-// 10. v5: 45 s first-byte timeout in geminiStreamBody.
-check('geminiStreamBody has a 45 s first-byte timeout', /45000/.test(src) && /firstByteTimer/.test(src));
+// 10. v6.1: latency bound — 8 s first byte, 15 s total call budget,
+// max 3 attempts (replaces the old 45 s first-byte timeout; the 28 s
+// "connecting" hang is the defect this kills).
+check('geminiStreamBody bounds the call: 8 s first byte, 15 s total, max 3 attempts',
+  /FIRST_BYTE_MS = 8000/.test(src) && /CALL_BUDGET_MS = 15000/.test(src)
+  && /MAX_CALL_ATTEMPTS = 3/.test(src) && /firstByteTimer/.test(src));
 
 // 11. v5: scheduled re-probe every 6 h + re-probe after AI failure.
 check('scheduled re-probe every 6 h', /6 \* 60 \* 60 \* 1000/.test(src));

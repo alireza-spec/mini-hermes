@@ -19,15 +19,17 @@ const fs = require('node:fs');
 const aiMod = require('./ai');
 const memstore = require('./memstore');
 
-// Every key server.js panelScreen() answers (verified 2026-12-01
-// from server.js lines 1320-1355). If server.js gains a screen, add
-// it here too — the v6 test fails loudly otherwise.
+// Every STATIC key server.js panelScreen() answers (verified
+// 2026-12-01 from server.js lines 1320-1355). If server.js gains a
+// screen, add it here too — the v6 test fails loudly otherwise.
+// Dynamic screens (cat:<key>:<page>, helpsec:<key>) are parameterized
+// and live outside this list by design.
 const SCREENS = [
   'home', 'help', 'chat', 'live', 'browser', 'accounts', 'files',
   'knowledge', 'gamedev', 'stream', 'system', 'factory', 'services',
-  'tools', 'memory', 'status', 'disk', 'limits', 'quota', 'model',
+  'tools', 'skills', 'memory', 'status', 'disk', 'limits', 'quota', 'model',
   'addgroup', 'support', 'documents', 'audio', 'research', 'medical',
-  'cinema', 'sports', 'radio', 'music', 'games', 'dev',
+  'cinema', 'sports', 'radio', 'music', 'games', 'dev', 'commands',
 ];
 
 function btn(text, cb) {
@@ -36,6 +38,25 @@ function btn(text, cb) {
 
 function backHome() {
   return { inline_keyboard: [[btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
+}
+
+// Contextual buttons ONLY (umbrella order 2026-12-02 00:12): no canned
+// grid by default. A message gets exactly the rows its action needs —
+// nothing else. Every button does its REAL function (each callback
+// prefix below is handled in server.js handleCallbackQuery):
+//   stopTaskId: a running task — [■ توقف] (task:<id>:stop)
+//   confirmId: an action needing approval — [✓ تایید] [✗ لغو] (confirm:<id>:yes/no)
+//   backHome: navigation — [► برگشت] [⌂ صفحه اصلی]
+//   custom: caller-built [{ text, callback_data }] rows, already vetted.
+// Pass only what the message needs; with no options this returns
+// undefined (no keyboard), never a decorative row.
+function contextButtons({ stopTaskId, confirmId, backHome: nav, custom } = {}) {
+  const rows = [];
+  if (stopTaskId) rows.push([btn('■ توقف', `task:${stopTaskId}:stop`)]);
+  if (confirmId) rows.push([btn('✓ تایید', `confirm:${confirmId}:yes`), btn('✗ لغو', `confirm:${confirmId}:no`)]);
+  if (Array.isArray(custom)) for (const row of custom) if (Array.isArray(row) && row.length) rows.push(row);
+  if (nav) rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  return rows.length ? { inline_keyboard: rows } : undefined;
 }
 
 function liveStatus() {
@@ -86,23 +107,193 @@ function modelKeyboard(currentModel) {
 
 // The categorized menu (skill file's contract): categories covering
 // the bot's real capabilities, each opening a submenu; Back returns
-// to home. Submenus list the skills as plain text (the live screens
-// are the panels above); the button rows are real callback_data
-// values matching server.js handleCallbackQuery.
+// to home. Every skill file on disk sits in exactly one category
+// (Batch K port 2026-12-01: the 12 spec categories, 140 skills;
+// media has 24, so it paginates — see categoryPage).
 const CATEGORIES = [
-  { key: 'films', label: '▣ فیلم و سریال', skills: ['film-info-lookup', 'film-recommendations', 'film-subtitles', 'watchlist', 'new-releases-episode-tracking'] },
-  { key: 'media', label: '❏ رسانه (ویدیو/صدا/عکس)', skills: ['media-editing', 'audio-files', 'photo-slideshow-music', 'sticker-gif-maker', 'thumbnails'] },
-  { key: 'downloads', label: '⬇ دانلودها', skills: ['film-download-prepare', 'video-download-yt-dlp', 'youtube'] },
-  { key: 'social', label: '◈ شبکه‌های اجتماعی', skills: ['instagram', 'tiktok', 'x-twitter', 'telegram-public', 'telegram-search-awareness', 'pinterest', 'soundcloud', 'spotify'] },
-  { key: 'documents', label: '▤ سندها', skills: ['word-documents', 'excel-spreadsheets', 'powerpoint-presentations', 'file-summarization'] },
-  { key: 'dev', label: '⌘ توسعه', skills: ['cloudflare', 'supabase', 'github', 'website-building', 'telegram-bot-building'] },
-  { key: 'news-sports', label: '✦ اخبار و ورزش', skills: ['news-analysis', 'live-scores-fixtures', 'sports-reminders-alerts', 'sports-recognition'] },
-  { key: 'games', label: '▣ بازی‌ها', skills: ['game-coding', 'game-engines', 'game-knowledge'] },
-  { key: 'shopping', label: '◈ خرید', skills: ['product-search-lists', 'buying-assistance', 'price-tracking-analysis'] },
-  { key: 'travel', label: '◎ سفر', skills: ['travel', 'maps-places', 'weather-data'] },
-  { key: 'finance', label: '◈ مالی', skills: ['finance-currency', 'scheduled-reports'] },
-  { key: 'settings', label: '▤ تنظیمات و سرور', skills: ['server-status', 'settings-backup', 'credential-setup', 'draft-first-workflow', 'bot-presentation'] },
+  { key: 'films', label: '▣ فیلم و سریال', skills: ['film-info-lookup', 'film-recommendations', 'film-subtitles', 'watchlist', 'new-releases-episode-tracking', 'film-apps-sites-bots', 'film-knowledge-search', 'film-poster', 'film-taste-memory', 'find-persian-subtitles', 'cinema-news-box-office-trailers', 'persian-subtitle-translation'] },
+  { key: 'media', label: '❏ رسانه (ویدیو/صدا/عکس)', skills: ['media-editing', 'audio-files', 'photo-slideshow-music', 'sticker-gif-maker', 'thumbnails', 'animated-persian-titles', 'cinematic-color-grading', 'collage-quote-cards', 'extract-embedded-subtitles', 'join-clips-speed', 'meme-maker', 'persian-text-on-video', 'pollinations-image-generation', 'song-identification-music', 'subtitle-correction', 'subtitle-creation', 'subtitle-formats-styling', 'subtitle-quality-audit', 'subtitle-sync-timing', 'transitions-intro-outro', 'vertical-video-blurred-bg', 'video-convert-trim-compress', 'watermark', 'translation-general', 'subtitle-search'] },
+  { key: 'downloads', label: '⬇ دانلودها', skills: ['film-download-prepare', 'video-download-yt-dlp', 'youtube', 'film-download-and-stream', 'link-health-check', 'page-watcher'] },
+  { key: 'social', label: '◈ شبکه‌های اجتماعی', skills: ['instagram', 'tiktok', 'x-twitter', 'telegram-public', 'telegram-search-awareness', 'pinterest', 'soundcloud', 'spotify', 'instagram-engagement-reading', 'instagram-page-monitoring', 'other-social', 'telegram-bot-creation', 'telegram-channel-group-management', 'telegram-messaging', 'telegram-streaming', 'telegram-streaming-userbot'] },
+  { key: 'documents', label: '▤ سندها', skills: ['word-documents', 'excel-spreadsheets', 'powerpoint-presentations', 'file-summarization', 'data-analysis-charts', 'file-memory', 'study-buddy-arshad', 'language-learning', 'deep-research-sources', 'deep-research', 'knowledge-organization', 'meeting-follow-up', 'file-operations', 'office-files', 'ocr-text', 'pdf-tools', 'qr-codes', 'voice-transcription'] },
+  { key: 'dev', label: '⌘ توسعه', skills: ['cloudflare', 'supabase', 'github', 'website-building', 'telegram-bot-building', 'build-apps-bots-scripts', 'reverse-api-engineer', 'render-screenshots', 'website-analysis', 'website-design', 'website-editing-maintenance', 'website-extraction', 'website-launch-hosting', 'web-extraction-scraper', 'domain-availability-check', 'apitap', 'jellykit-tools', 'deploy-platforms', 'url-tools'] },
+  { key: 'news-sports', label: '✦ اخبار و ورزش', skills: ['news-analysis', 'live-scores-fixtures', 'sports-reminders-alerts', 'sports-recognition', 'audio-news', 'news-all-fields', 'news-gathering-sources', 'news-understanding-topics', 'news-updates-sources', 'visual-video-news', 'sports-conversion-tools', 'sports-knowledge', 'sports-setup', 'sports-transfer-news', 'match-player-analysis', 'morning-briefing', 'livetv'] },
+  { key: 'games', label: '▣ بازی‌ها', skills: ['game-coding', 'game-engines', 'game-knowledge', '3d-heavy-games', 'game-audio-tools', 'game-dev-docs-cloning', 'game-dialogue-items-content', 'game-graphics-tools', 'run-optimize-games'] },
+  { key: 'shopping', label: '◈ خرید', skills: ['product-search-lists', 'buying-assistance', 'price-tracking-analysis', 'product-checking-reviews', 'shopping-site-extraction', 'selling-listing-design', 'shopping-assistant'] },
+  { key: 'travel', label: '◎ سفر', skills: ['travel', 'maps-places', 'weather-data', 'time-timezones', 'weather-analysis-forecast', 'occasions-events', 'cooking'] },
+  { key: 'finance', label: '◈ مالی', skills: ['finance-currency', 'scheduled-reports', 'crypto-trading', 'financial-planning', 'payment-preparation', 'subscription-management'] },
+  { key: 'settings', label: '▤ تنظیمات و سرور', skills: ['server-status', 'settings-backup', 'credential-setup', 'draft-first-workflow', 'bot-presentation', 'account-creation', 'temp-email-accounts', 'server-file-management', 'server-rebuild-backup', 'server-security-guard', 'site-bot-health-checks', 'transient-secrets', 'security-passwords', 'reminders-notes', 'calendars', 'email', 'call-preparation', 'contacts-list', 'goals-tracking', 'health-review', 'v2ray-configs', 'vpn-proxy', 'temp-email', 'temp-numbers', 'dm-credentials', 'self-diagnostics'] },
 ];
+
+// What to send next, per category (Vega mode-activation card: the
+// skill tap must say exactly what to send next — one line each).
+const CATEGORY_SEND_HINT = {
+  films: 'نام فیلم یا سریال را بفرست',
+  media: 'فایل (عکس، ویدیو، صدا) را بفرست یا بگو چی بسازم',
+  downloads: 'لینک دانلود را بفرست',
+  social: 'نام کاربری یا لینک را بفرست',
+  documents: 'موضوع یا فایل سند را بفرست',
+  dev: 'بگو چی بسازم یا چه سایتی را چک کنم',
+  'news-sports': 'موضوع خبر یا نام لیگ/تیم را بفرست',
+  games: 'ژانر بازی را بگو',
+  shopping: 'نام کالا را بفرست',
+  travel: 'نام شهر یا مکان را بفرست',
+  finance: 'نام ارز یا سوال مالی را بفرست',
+  settings: 'بگو چه تنظیمی را عوض کنم',
+};
+
+// Grouped /help: the 6 topic sections of the command registry.
+// groupCommands() maps a real COMMANDS list onto these sections by
+// name; any command with no section lands in «دیگر» so the full list
+// is never lost and never a wall of text.
+const HELP_SECTIONS = [
+  { key: 'general', label: '◇ عمومی', commands: ['start', 'help', 'model', 'new', 'cancel', 'secrets', 'secret', 'addkey', 'access', 'clear-memory'] },
+  { key: 'live', label: '◉ زنده', commands: ['search', 'weather', 'dollar', 'news', 'scores', 'date', 'place'] },
+  { key: 'media', label: '❏ رسانه', commands: ['gif', 'download', 'image', 'speak', 'movie', 'radio', 'music'] },
+  { key: 'build', label: '▣ ساخت و پژوهش', commands: ['doc', 'game', 'site', 'bot', 'config', 'arxiv', 'pubmed', 'research', 'drug'] },
+  { key: 'files', label: '▤ فایل و یادداشت', commands: ['browse', 'login', 'readpage', 'watch', 'watchers', 'unwatch', 'watchlist', 'remind', 'reminders', 'cancelremind', 'note', 'notes'] },
+  { key: 'system', label: '▤ سیستم', commands: ['status', 'disk', 'selftest', 'limits', 'memory', 'scan', 'readiness', 'run', 'stream', 'apitap', 'whois', 'userbot', 'clean', 'mcp'] },
+];
+
+const PAGE_SIZE = 20; // skill buttons per category page (2-col grid)
+
+function categoryByKey(key) {
+  return CATEGORIES.find((c) => c.key === String(key || '').toLowerCase()) || null;
+}
+
+function helpSectionByKey(key) {
+  return HELP_SECTIONS.find((s) => s.key === String(key || '').toLowerCase()) || null;
+}
+
+// Group a command list [{name, desc}] into the HELP_SECTIONS above.
+// Returns [{key, label, commands:[{name,desc}]}]; ungrouped commands
+// go to a trailing «دیگر» section so nothing is ever dropped.
+function groupCommands(commands) {
+  const byName = new Map((commands || []).map((c) => [c.name, c]));
+  const out = HELP_SECTIONS.map((s) => ({
+    key: s.key, label: s.label,
+    commands: s.commands.map((n) => byName.get(n)).filter(Boolean),
+  }));
+  const covered = new Set(out.flatMap((s) => s.commands.map((c) => c.name)));
+  const rest = (commands || []).filter((c) => !covered.has(c.name));
+  if (rest.length) out.push({ key: 'other', label: '◇ دیگر', commands: rest });
+  return out;
+}
+
+// /help overview: short intro + one button per section (2-col grid).
+function helpOverviewKeyboard(sections) {
+  const rows = [];
+  const secs = sections || groupCommands([]);
+  for (let i = 0; i < secs.length; i += 2) {
+    rows.push(secs.slice(i, i + 2).map((s) => btn(s.label, `help:sec:${s.key}`)));
+  }
+  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  return { inline_keyboard: rows };
+}
+
+function helpOverviewText(sections) {
+  const secs = sections || groupCommands([]);
+  const total = secs.reduce((n, s) => n + s.commands.length, 0);
+  return `<b>§ راهنما</b>\nمن مینی‌هرمس هستم؛ متن، ویس، عکس یا فایل بفرست.\nدستورها در ${secs.length} بخش است (${total} دستور) — بخش را بزن تا فقط همان دستورها را ببینی.`;
+}
+
+// One help section: its commands only, short lines, Back/Home row.
+function helpSectionText(section) {
+  if (!section) return { ok: false, error: 'بخشی با این نام نیست.' };
+  const lines = [`<b>${section.label}:</b>`];
+  for (const c of section.commands) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
+  return { ok: true, text: lines.join('\n'), section: section.key, count: section.commands.length };
+}
+
+function helpSectionKeyboard() {
+  return { inline_keyboard: [[btn('§ همه‌ی بخش‌ها', 'menu:commands'), btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]] };
+}
+
+// Skills overview: the 12 categories as buttons (2-col grid).
+function skillsOverviewKeyboard() {
+  const rows = [];
+  for (let i = 0; i < CATEGORIES.length; i += 2) {
+    rows.push(CATEGORIES.slice(i, i + 2).map((c) => btn(c.label, `menu:cat:${c.key}`)));
+  }
+  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  return { inline_keyboard: rows };
+}
+
+function skillsOverviewText() {
+  const total = CATEGORIES.reduce((n, c) => n + c.skills.length, 0);
+  return `<b>▣ مهارت‌ها</b>\n${CATEGORIES.length} دسته، ${total} مهارت — دسته را بزن تا مهارت‌هایش را ببینی، بعد روی مهارت بزن تا فعال شود.`;
+}
+
+// One category page: mode card (what this category does + what to
+// send) + the category's skills as 2-col buttons + pagination
+// (pg:<cat>:<n>) when > PAGE_SIZE skills + Back/Home rows.
+// skillInfos: [{name, description}] — the caller passes the real
+// on-disk skill descriptions; a missing description falls back to
+// the skill name alone, never an invented line.
+function categoryPage(catKey, page, skillInfos) {
+  const cat = categoryByKey(catKey);
+  if (!cat) return { ok: false, error: `دسته‌ای به نام «${catKey}» نیست.` };
+  const infos = new Map((skillInfos || []).map((s) => [s.name, s]));
+  const names = cat.skills;
+  const pages = Math.max(1, Math.ceil(names.length / PAGE_SIZE));
+  const p = Math.min(Math.max(0, Number(page) || 0), pages - 1);
+  const slice = names.slice(p * PAGE_SIZE, p * PAGE_SIZE + PAGE_SIZE);
+  const rows = [];
+  for (let i = 0; i < slice.length; i += 2) {
+    rows.push(slice.slice(i, i + 2).map((n) => btn(shortSkillLabel(n, infos.get(n)), `sk:${n}`)));
+  }
+  if (pages > 1) {
+    const nav = [];
+    if (p > 0) nav.push(btn('► صفحه قبل', `pg:${cat.key}:${p - 1}`));
+    nav.push(btn(`صفحه ${p + 1} از ${pages}`, `pg:${cat.key}:${p}`));
+    if (p < pages - 1) nav.push(btn('صفحه بعد ◄', `pg:${cat.key}:${p + 1}`));
+    rows.push(nav);
+  }
+  rows.push([btn('► برگشت', 'menu:back'), btn('⌂ صفحه اصلی', 'menu:home')]);
+  const hint = CATEGORY_SEND_HINT[cat.key] || 'بگو چی می‌خوای';
+  const text = `<b>${cat.label}</b>\n${names.length} مهارت — ${hint}.`;
+  return { ok: true, text, replyMarkup: { inline_keyboard: rows }, category: cat.key, page: p, pages, total: names.length };
+}
+
+// Short button label for a skill: its description is too long for a
+// button, so the label is the skill name in a readable form.
+function shortSkillLabel(name, info) {
+  void info;
+  return String(name || '').replace(/-/g, ' ');
+}
+
+// Mode-activation card (Vega idea 2): tapping a skill sends this as
+// its own message — the skill is ready, its name, its real
+// description, and exactly what to send next. Symbols only.
+function skillActivationText(skillName, description, categoryKey) {
+  const cat = categoryByKey(categoryKey);
+  const hint = (cat && CATEGORY_SEND_HINT[cat.key]) || 'بگو چی می‌خوای';
+  const desc = String(description || '').trim();
+  const lines = [
+    `✦ «${skillName}» فعال شد`,
+    desc ? `${desc}` : '',
+    `بفرست: ${hint}.`,
+    'چت آزاد همیشه هست — هر وقت خواستی چیز دیگری بگو.',
+  ].filter(Boolean);
+  return { ok: true, text: lines.join('\n'), skill: skillName, category: cat ? cat.key : null, hint };
+}
+
+// Short structured answer template (Batch K): a bold title, then
+// short sections — bold heading + at most 6 short lines each, with
+// «و N تای دیگر…» instead of a wall. sections: [{heading, lines:[]}].
+function formatPanel(title, sections) {
+  const out = [`<b>${title}</b>`];
+  for (const s of sections || []) {
+    const lines = (s.lines || []).filter((l) => l !== undefined && l !== null && String(l) !== '');
+    if (!lines.length && !s.empty) continue;
+    out.push(`<b>${s.heading}:</b>`);
+    const shown = lines.slice(0, 6);
+    out.push(...shown);
+    if (lines.length > 6) out.push(`و ${lines.length - 6} تای دیگر…`);
+    if (s.empty && !lines.length) out.push(s.empty);
+  }
+  return out.join('\n');
+}
 
 function getMenu(screen, opts = {}) {
   const key = String(screen || 'home').toLowerCase();
@@ -121,6 +312,8 @@ function getMenu(screen, opts = {}) {
       [btn('⚿ حساب‌ها و ورود', 'menu:accounts'), btn('❏ فایل و رسانه', 'menu:files')],
       [btn('✦ دانش', 'menu:knowledge'), btn('▣ بازی و توسعه', 'menu:gamedev')],
       [btn('► پخش گروهی', 'menu:stream'), btn('▤ سیستم', 'menu:system')],
+      [btn('✄ کارخانه تولید محتوا', 'menu:factory'), btn('◈ سرویس‌های هوشمند', 'menu:services'), btn('▣ جعبه ابزار', 'menu:tools')],
+      [btn('▣ مهارت‌ها', 'menu:skills')],
       [btn('◉ حافظه', 'menu:memory'), btn('◔ سهمیه', 'menu:quota')],
       [btn('⊕ افزودن به گروه', 'menu:addgroup'), btn('☏ پشتیبانی', 'menu:support')],
     ],
@@ -141,6 +334,7 @@ function getMenu(screen, opts = {}) {
     factory: { text: '✄ کارخانه تولید محتوا\nزیرنویس، ترجمه، گیف، تبدیل فایل.', replyMarkup: backHome() },
     services: { text: '◈ سرویس‌های هوشمند\nدستورهای زنده‌ی ربات — همه با داده‌ی واقعی.', replyMarkup: backHome() },
     tools: { text: '▣ جعبه ابزار\nدیسک، وضعیت، محدودیت‌ها و ترمینال فقط-خواندنی.', replyMarkup: backHome() },
+    skills: { text: skillsOverviewText(), replyMarkup: skillsOverviewKeyboard() },
     memory: { text: memoryText(userId).text, replyMarkup: backHome() },
     status: { text: statusText().text, replyMarkup: backHome() },
     disk: { text: statusText().text, replyMarkup: backHome() },
@@ -159,6 +353,7 @@ function getMenu(screen, opts = {}) {
     music: { text: '♫ موسیقی\nنام آهنگ، خواننده یا آلبوم را بنویس؛ از MusicBrainz و iTunes اطلاعات و پیش‌نمایش ۳۰ ثانیه‌ای می‌گیرم. فایل کامل دارای کپی‌رایت را نمی‌دهم.', replyMarkup: backHome() },
     games: { text: 'چه بازی‌ای بسازم؟ ژانر را بگو: پلتفرمر، مسابقه، پازل، تیراندازی، دونده، شبیه‌سازی (دو‌بعدی یا سه‌بعدی).', replyMarkup: backHome() },
     dev: { text: '⌘ توسعه\nچه بسازم؟ «سایت» یا «بات تلگرام» را بگو و نامش را بده؛ کد واقعی می‌سازم و قبل از تحویل تستش می‌کنم. دیپلوی فقط با تایید صریح تو.', replyMarkup: backHome() },
+    commands: { text: '§ همه‌ی دستورها\nفهرست کامل دستورها در ربات است (از منوی راهنما: «§ همه‌ی دستورها») — همان‌جا بازش کن.', replyMarkup: backHome() },
   };
 
   if (!texts[key]) return { ok: false, error: `صفحه‌ای به نام «${key}» در منو نیست. صفحه‌ها: ${SCREENS.join('، ')}.` };
@@ -180,10 +375,70 @@ function listScreens() {
 // <what is happening now>", measured from a real start timestamp,
 // same message edited in place by the caller. This is the builder
 // the bot uses for its Thinking line; the elapsed time is real.
+// Phases: 'searching' (fetching live data) vs 'thinking' (reasoning)
+// vs any free Persian text (kept verbatim, as before).
 function statusPill(startedAtMs, phase, extra) {
   const elapsedSec = Math.max(0, Math.floor((Date.now() - Number(startedAtMs || Date.now())) / 1000));
-  const what = String(phase || 'در حال پردازش…');
+  const what = phase === 'searching' ? 'Searching…'
+    : phase === 'thinking' ? 'Thinking…'
+    : String(phase || 'در حال پردازش…');
   return { ok: true, text: `Working — ${elapsedSec}s — ${what}${extra ? ` — ${extra}` : ''}`, elapsedSec, phase: what };
 }
 
-module.exports = { SCREENS, CATEGORIES, getMenu, listScreens, liveStatus, statusText, memoryText, modelText, statusPill };
+// Retry-backoff line, surfaced in the status message while a call
+// retries (Batch K: "error — retry backoff (1/3)").
+function retryLine(attempt, total) {
+  const a = Math.max(1, Number(attempt) || 1);
+  const t = Math.max(a, Number(total) || 3);
+  return `error — retry backoff (${a}/${t})`;
+}
+
+// Smart model pick (smart-model-spec.md): best = strongest
+// probe-answering model, fastest = lowest measured latency,
+// cheapest = lite/free tier. Input is the live state — models in
+// strength order, probe results [{model, ok, ms}], recorded call
+// latencies {model: avgMs} — never a fixed name. Returns the pick
+// per criterion + a one-line reason each, or null when no model is
+// live for that criterion.
+function smartPick({ models, probeResults, latencies } = {}) {
+  const ordered = (models || []).filter(Boolean);
+  const live = new Set((probeResults || []).filter((r) => r && r.ok).map((r) => r.model));
+  const probeMs = new Map((probeResults || []).filter((r) => r && r.ok && typeof r.ms === 'number').map((r) => [r.model, r.ms]));
+  const lat = latencies || {};
+  const measuredMs = (m) => (typeof lat[m] === 'number' ? lat[m] : probeMs.get(m));
+  const liveOrdered = ordered.filter((m) => live.size === 0 || live.has(m));
+  const pool = liveOrdered.length ? liveOrdered : ordered;
+  if (!pool.length) return { best: null, fastest: null, cheapest: null, reasons: {} };
+  const best = pool[0];
+  let fastest = null;
+  let fastestMs = Infinity;
+  for (const m of pool) {
+    const ms = measuredMs(m);
+    if (typeof ms === 'number' && ms < fastestMs) { fastestMs = ms; fastest = m; }
+  }
+  const cheapest = pool.find((m) => /lite/i.test(m)) || pool[pool.length - 1];
+  const reasons = {
+    best: `قوی‌ترین مدلی که پروب جواب داده (${best})`,
+    fastest: fastest ? `کمترین تاخیر اندازه‌گیری‌شده: ${Math.round(fastestMs)} میلی‌ثانیه (${fastest})` : 'هنوز تاخیری اندازه‌گیری نشده؛ پروب بعدی مشخص می‌کند',
+    cheapest: /lite/i.test(cheapest) ? `رده‌ی رایگان Lite — کمترین هزینه (${cheapest})` : `ارزان‌ترین رده‌ی در دسترس (${cheapest})`,
+  };
+  return { best, fastest, cheapest, reasons };
+}
+
+function smartPickText(pick) {
+  if (!pick || !pick.best) return 'هنوز مدلی جواب نداده؛ پروب دوباره امتحان می‌کند.';
+  const lines = ['<b>◇ انتخاب هوشمند:</b>'];
+  lines.push(`بهترین: <code>${pick.best}</code> — ${pick.reasons.best}`);
+  if (pick.fastest) lines.push(`سریع‌ترین: <code>${pick.fastest}</code> — ${pick.reasons.fastest}`);
+  lines.push(`ارزون‌ترین: <code>${pick.cheapest}</code> — ${pick.reasons.cheapest}`);
+  return lines.join('\n');
+}
+
+module.exports = {
+  SCREENS, CATEGORIES, HELP_SECTIONS, PAGE_SIZE,
+  getMenu, listScreens, liveStatus, statusText, memoryText, modelText, statusPill,
+  retryLine, groupCommands, helpSectionByKey, helpOverviewText, helpOverviewKeyboard,
+  helpSectionText, helpSectionKeyboard, skillsOverviewText, skillsOverviewKeyboard,
+  categoryByKey, categoryPage, skillActivationText, formatPanel,
+  smartPick, smartPickText, contextButtons,
+};

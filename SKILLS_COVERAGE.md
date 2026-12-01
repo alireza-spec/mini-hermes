@@ -8,10 +8,10 @@
 >
 > `server.js` DOES load `skills.js` (v4): `/skills` shows the honest
 > coverage and `/skill <نام> <متن>` runs a wired skill for real; the
-> AI prompt only lists wired skills. 139 wired / 0 missing (see below).
+> AI prompt only lists wired skills. 168 wired / 0 missing (see below).
 
-- Total skill files: **139**
-- WIRED: **139**
+- Total skill files: **168**
+- WIRED: **168**
 - MISSING: **0**
 - Generated: 2026-12-01 (v6, from skills.js — re-run the generator after any map change: `node scripts/gen-skills-coverage.js`)
 
@@ -21,109 +21,132 @@
 | `account-creation` | WIRED | browse.js → signupWith | ثبت‌نام واقعی با پر کردن فرم (ایمیل/نام کاربری/رمز)؛ بهترین تلاش است — بدون مرورگر در کداسپیس کار نمی‌کند و تایید نهایی با تست تلفنی خودت است. رمز را خودت باید بدهی (من رمز نمی‌سازم)؛ کپچا/کد پیامک/شماره موبایل/پرداخت همان‌جا متوقف می‌شود و هیچ کدی ساخته نمی‌شود. |
 | `animated-persian-titles` | WIRED | media.js → renderPersianPng | فقط تصویر PNG ثابت از متن فارسی می‌سازد؛ انیمیشن عنوان ویدیویی ندارد. |
 | `apitap` | WIRED | apitap.js → discover | فقط وقتی ApiTap CLI نصب باشد؛ وگرنه صادقانه رد می‌کند. |
-| `audio-files` | WIRED | audio.js → audioInfo/cutAudio/convertAudio | برش/تبدیل/اطلاعات فایل صوتی؛ بدون فایل ورودی کاری نمی‌کند. |
-| `audio-news` | WIRED | live.js+audio.js → searchNews+speakText (composite) | ترکیبی: خبر را می‌خواند و با espeak-ng به فایل صوتی تبدیل می‌کند؛ صدا ماشینی است و اگر espeak-ng نصب نباشد صادقانه رد می‌کند. |
+| `audio-files` | WIRED | audio.js+formats.js → audioInfo/cutAudio/convertAudio/formats.normalizeAudio | برش/تبدیل/اطلاعات فایل صوتی؛ بدون فایل ورودی کاری نمی‌کند. یکسان‌سازی بلندی صدا (action=normalize) با formats.js. |
+| `audio-news` | WIRED | live.js+audio.js+formats.js → searchNews+speakText/formats.speakPersian (composite) | ترکیبی: خبر را می‌خواند و با Piper فارسی (fa_IR-amir-medium) به فایل صوتی تبدیل می‌کند؛ اگر صدای Piper دانلود نشده باشد با espeak-ng (ماشینی) می‌سازد و صادقانه می‌گوید. |
 | `bot-presentation` | WIRED | presentation.js → getMenu | منوی زنده از presentation.js — همان کلیدهای صفحه‌ی server.js panelScreen با وضعیت/حافظه/مدل زنده؛ server.js دست نخورده و منو در آن‌جا هم هست. |
-| `build-apps-bots-scripts` | WIRED | dev.js → buildBotScaffold | اسکلت واقعی ربات تلگرام می‌سازد (node --check می‌شود)؛ دیپلوی نمی‌کند. |
-| `buying-assistance` | WIRED | live.js → searchWeb (composite) | ترکیبی: جست‌وجوی قیمت + جست‌وجوی خرید؛ مقایسه‌ی تجمیعی فروشگاه‌ها و خرید واقعی ندارد. |
+| `build-apps-bots-scripts` | WIRED | build.js → buildBot | ساخت واقعی ربات تلگرام (Telegraf / node-telegram-bot-api / python-telegram-bot / zero-dep) — اسکلت + node --check/py_compile + smoke run با توکن جعلی + فایل تحویلی tar.gz که روی دیسک تایید شده؛ دیپلوی نمی‌کند. |
+| `buying-assistance` | WIRED | shopping.js → comparePrices | مقایسه‌ی زنده‌ی قیمت: Torob API (قیمت واقعی ریالی) + جست‌وجوی وب؛ هر قیمت با منبع و زمان چک. خرید واقعی ندارد. |
 | `calendars` | WIRED | calendar.js → addEvent/listEvents/removeEvent | رویداد با تاریخ و ساعت در calendar.local.json؛ یادآوری زمان‌دار ندارد (آن با schedule.js است). |
-| `cinema-news-box-office-trailers` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر سینما؛ فروش گیشه و تریلر جداگانه ندارد. |
+| `call-preparation` | WIRED | callscript.js → buildCallScript | فقط متن آماده‌ی تماس فارسی — ربات تلفن ندارد و نمی‌تواند تماس بگیرد؛ علت را هر بار می‌گوید. |
+| `cinema-news-box-office-trailers` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر سینما؛ فروش گیشه و تریلر جداگانه ندارد. فروش گیشه به OMDb (کلید OMDB_API_KEY — رایگان، ۱٬۰۰۰ درخواست در روز — در انتظار، جزییات در docs/api-inventory.md) و تریلر به YouTube Data API (کلید YOUTUBE_API_KEY — در انتظار، مالک ماژول TMDB/فیلم کارگر مهارت‌هاست) نیاز دارد؛ تا آن موقع فقط خبر زنده برمی‌گردد. |
 | `cinematic-color-grading` | WIRED | media.js → gradeVideo | به فایل ویدیویی ورودی نیاز دارد. |
-| `cloudflare` | WIRED | cloud.js → cloudflareListWorkers/cloudflareWorker/cloudflareListZones | کلاینت واقعی Cloudflare API؛ به CLOUDFLARE_API_TOKEN و CLOUDFLARE_ACCOUNT_ID نیاز دارد — بدون آن‌ها صادقانه رد می‌کند. |
-| `collage-quote-cards` | WIRED | media.js → collage/quoteCard | کلاژ عکس یا کارت نقل‌قول با Pillow؛ به فایل عکس ورودی نیاز دارد. |
+| `cloudflare` | WIRED | cloudflare.js → listWorkers/deployWorker/readWorkerCode/listD1/queryD1/listKvNamespaces/putKvValue/listAiModels/runAi/listR2Buckets/listPagesProjects/deployPages/listSecrets/putSecret/listRoutes/createRoute/listWebhooks/createWebhook/accountStatus/signupPrepare/loginWithPassword | کلاینت کامل Cloudflare API (ورکر/D1/KV/AI/Pages/R2/راز/روت/وبهک)؛ توکن از env یا «cloudflare-token» در چت خصوصی؛ همه‌ی نوشتن/دیپلوی/حذف با گیت تایید temp-approval (پیشنهاد + تایید تو، ۵ دقیقه، یک‌بارمصرف) — بدون تایید هیچ چیزی عوض نمی‌شود. |
+| `collage-quote-cards` | WIRED | media.js+formats.js → collage/quoteCard/formats.removeBackground | کلاژ عکس یا کارت نقل‌قول با Pillow؛ به فایل عکس ورودی نیاز دارد. حذف پس‌زمینه (action=remove-bg) با formats.js (rembg). |
+| `contacts-list` | WIRED | contacts.js → addContact/listContacts/searchContacts/removeContact | فهرست مخاطب‌های خود ربات؛ مخاطب‌های گوشی را نمی‌بیند (دسترسی به دفترچه‌ی گوشی از کداسپیس ممکن نیست). |
 | `cooking` | WIRED | skills.js → mealdbSearch | دستور غذا از TheMealDB (رایگان، بدون کلید)؛ دستور فارسی ندارد. |
 | `credential-setup` | WIRED | credential.js → setupCredential/storeCredential/listCredentials | ورود امن راز: مقدار فقط در حافظه‌ی موقت (secrets.js، یک بار خواندن) می‌نشیند؛ روی دیسک فقط برچسب و زمان ثبت می‌شود، هرگز مقدار. |
-| `data-analysis-charts` | WIRED | chartstool.py → stats/chart/top | آمار و نمودار واقعی از CSV با matplotlib؛ به فایل CSV نیاز دارد. |
-| `deep-research-sources` | WIRED | live.js+knowledge.js → searchWeb+searchPapers+searchSid/searchMagiran/searchCivilica (composite) | ترکیبی: جست‌وجوی وب + مقالات علمی (OpenAlex) + منابع فارسی (SID/مگیران/سیویلیکا از طریق مرورگر)؛ بدون کلید. منابع فارسی بدون مرورگر صادقانه رد می‌کنند و تایید زنده‌شان در کداسپیس مانده است. |
+| `dm-credentials` | WIRED | dm-credentials.js → listLabels/knownLabelsText/beginIntake/cancelIntake/deleteSecret | ورودی مشترک کلیدها در دایرکت ربات — لیست برچسب‌ها (فقط برچسب، هرگز مقدار)؛ گرفتن یا ذخیره‌ی مقدار از راه مهارت رد می‌شود و به /secret در دایرکت ارجاع می‌دهد؛ حذف کلید با گیت تایید. |
+| `crypto-trading` | WIRED | crypto.js → getCryptoPrice/analyzeCrypto/portfolioValue/ccxtMarket | قیمت زنده (CoinGecko → CoinPaprika → Kraken؛ بایننس از این شبکه ۴۵۱ می‌دهد و در زنجیره نیست) + تحلیل RSI/MACD/میانگین از تاریخچه‌ی واقعی + نمودار PNG + سبد محلی با قیمت زنده + داده‌ی عمومی صرافی با ccxt. معامله ندارد — trade() با needsKey رد می‌کند؛ هیچ کلید صرافی‌ای وصل نیست. |
+| `data-analysis-charts` | WIRED | charts.js+chartstool.py+formats.js → makeChart/makeStatsGraphic/stats/chart/top/formats.csvQuery | نمودار واقعی از عددهایی که می‌دهی (میله‌ای/خطی/دایره‌ای/روند) با matplotlib + کارت آمار با Pillow؛ برچسب‌های فارسی/لاتین با قانون تقسیم به Run و چیدمان راست‌به‌چپ رندر می‌شوند. آمار و نمودار از CSV هم با chartstool.py هست. پرس‌وجوی SQL روی CSV با formats.csvQuery (action=query). JSON و xlsx/xls هم قبول می‌شود (اول به CSV تبدیل می‌شوند). |
+| `deep-research` | WIRED | research.js → deepResearch | تحقیق چندزاویه‌ای با منابع شماره‌دار و خلاصه‌ی استنادی؛ بدون AI خلاصه‌ی استخراجی می‌دهد. |
+| `deep-research-sources` | WIRED | research.js → deepResearch | جریان تحقیق کامل (research.js): چند زاویه‌ی جست‌وجو + OpenAlex/arXiv + منابع فارسی، منابع شماره‌دار و خلاصه‌ی استنادی؛ بدون AI خلاصه‌ی استخراجی. |
+| `deploy-platforms` | WIRED | deploy-platforms.js → deployFromDir/diagnoseDeployError + per-platform clients | دیپلوی واقعی روی Vercel (فایل متنی/گیت)، Netlify (file-digest از پوشه)، Supabase (پروژه/SQL/فانکشن/راز/باکت)، Railway (GraphQL)، Render (REST)، Fly.io (Machines API + flyctl) و Heroku (tarball build) — همه با API واقعی؛ بدون توکن صادقانه رد می‌کند و هر تغییر تایید می‌خواهد. دیپلوی فقط وقتی «زنده» است که آدرس با verifyLiveUrl جواب ۲۰۰ داده باشد. |
 | `domain-availability-check` | WIRED | whois CLI → runWhois | بررسی واقعی whois؛ تشخیص آزاد/ثبت‌شده بر اساس متن پاسخ whois است و برای همه‌ی پسوندها قطعی نیست. |
 | `draft-first-workflow` | WIRED | drafts.js → createDraft/approveDraft/rejectDraft | گردش‌کار واقعی پیش‌نویس → تایید → ارسال؛ قبل از تایید هیچ کاری انجام نمی‌شود. ارسال تلگرام فقط وقتی kind=telegram و target داده شده باشد. |
 | `email` | WIRED | email.js → listMessages/getMessage/sendMessage | ایمیل واقعی با Gmail API؛ به GMAIL_ACCESS_TOKEN نیاز دارد — بدون آن صادقانه رد می‌کند. |
-| `excel-spreadsheets` | WIRED | docs.js → createDoc(xlsx) | ساخت واقعی xlsx با openpyxl؛ به python-pptx ربطی ندارد. |
+| `excel-spreadsheets` | WIRED | docs.js+formats.js → createDoc(xlsx)/formats.xlsRead/formats.csvQuery | ساخت واقعی xlsx با openpyxl؛ به python-pptx ربطی ندارد. خواندن xls قدیمی و پرس‌وجوی SQL روی CSV با formats.js. |
 | `extract-embedded-subtitles` | WIRED | media.js → extractSubtitles | استخراج ترک زیرنویس mux شده از mkv با ffmpeg؛ به فایل ورودی نیاز دارد. |
 | `file-memory` | WIRED | memstore.js → setFact/getFact/listFacts | حافظه‌ی کلید-مقدار کاربر در memory.local.json (همان فایل server.js)؛ راز ذخیره نمی‌کند. |
-| `file-summarization` | WIRED | ai.js → aiText | خلاصه‌سازی واقعی با AI (چانک‌به‌چانک، حد ۲۰۰ کیلوبایت)؛ بدون کلید Gemini صادقانه رد می‌کند. |
-| `film-apps-sites-bots` | WIRED | dev.js → buildSite/buildBotScaffold | سازنده‌ی عمومی سایت/ربات (dev.js) با پیش‌فرض فیلم؛ سازنده‌ی مخصوص فیلم جداگانه ندارد. |
+| `file-summarization` | WIRED | ai.js+fileintake.js → aiText/fileintake.parseFile | خلاصه‌سازی واقعی با AI (چانک‌به‌چانک، حد ۲۰۰ کیلوبایت)؛ بدون کلید Gemini صادقانه رد می‌کند. فایل با هر قالب (PDF/EPUB/Word/عکس/آرشیو/کد/...) اول با fileintake خوانده می‌شود. |
+| `film-apps-sites-bots` | WIRED | build.js → build | سازنده‌ی عمومی سایت/ربات/اپ (build.js) با پیش‌فرض فیلم؛ ساخت واقعی + تست + فایل تحویلی تاییدشده. |
 | `film-download-and-stream` | WIRED | stream.js → StreamController.start | فقط وقتی یوزربات وارد شده و کداسپیس روشن است؛ وگرنه صادقانه رد می‌کند. |
-| `film-download-prepare` | WIRED | media.js → downloadMedia | دانلود واقعی با yt-dlp؛ اگر yt-dlp نصب نباشد صادقانه رد می‌کند. |
+| `film-download-prepare` | WIRED | media.js+formats.js → downloadMedia/formats.downloadDrive/formats.downloadMega | دانلود واقعی با yt-dlp؛ اگر yt-dlp نصب نباشد صادقانه رد می‌کند. لینک گوگل‌درایو با gdown و mega با megadl دانلود می‌شود. |
 | `film-info-lookup` | WIRED | knowledge.js → tmdbSearchMovie/tmdbDetails + tmdbSearchTv/tmdbTvDetails | جست‌وجو و جزئیات فیلم و سریال از TMDB؛ بدون کلید. |
 | `film-knowledge-search` | WIRED | knowledge.js → tmdbSearchMovie | جست‌وجوی فیلم از TMDB؛ بدون کلید. |
-| `film-poster` | WIRED | media.js → generateImage | ساخت عکس با Pollinations (رایگان، محدودیت ۱ عکس در ۴۵ ثانیه)؛ پوستر واقعی TMDB نیست. |
-| `film-recommendations` | WIRED | knowledge.js → tmdbTrending | پیشنهاد از ترند هفتگی TMDB؛ سلیقه‌ی شخصی کاربر را نمی‌خواند. |
-| `film-subtitles` | WIRED | media.js → extractSubtitles | فقط استخراج ترک mux شده؛ جست‌وجوی زیرنویس فارسی و ترجمه ندارد. |
-| `film-taste-memory` | WIRED | memstore.js → addTaste/listTaste/removeTaste | سلیقه‌ی فیلم کاربر (دوست‌داشت/نداشت + یادداشت) در memory.local.json؛ پیشنهاد بر اساس آن هنوز ندارد. |
-| `finance-currency` | WIRED | live.js → getDollarPrice | فقط قیمت دلار بازار آزاد تهران (TGJU)؛ بقیه‌ی ارزها را ندارد. |
-| `find-persian-subtitles` | WIRED | browse.js → openPage (Subscene scrape) | شکننده — Subscene از این VM جواب ۴۰۳ می‌دهد و صفحه‌اش ضدربات است؛ وقتی باز نشود صادقانه می‌گوید و نتیجه‌ای نمی‌سازد. |
-| `game-audio-tools` | WIRED | audio.js → mixAudio | میکس عمومی فایل‌های صوتی؛ ابزار مخصوص صدای بازی ندارد. |
+| `film-poster` | WIRED | media.js → fetchFilmPoster | پوستر رسمی TMDB (image.tmdb.org، بدون کلید)؛ وقتی TMDB پوستر ندارد صادقانه می‌گوید و عکس ساختگی نمی‌سازد. |
+| `film-recommendations` | WIRED | knowledge.js → recommendFromTaste | ترند هفتگی TMDB، رتبه‌بندی‌شده با سلیقه‌ی ذخیره‌شده (ژانر/کارگردان فیلم‌های دوست‌داشته‌شده)؛ بدون سلیقه ترند خام برمی‌گردد. |
+| `film-subtitles` | WIRED | media.js → extractSubtitles | استخراج ترک mux شده؛ جست‌وجوی زیرنویس فارسی با مهارت subtitle-search (SubSource) است و ترجمه با persian-subtitle-translation. |
+| `film-taste-memory` | WIRED | memstore.js → addTaste/listTaste/removeTaste | سلیقه‌ی فیلم کاربر (دوست‌داشت/نداشت + یادداشت) در memory.local.json؛ مهارت film-recommendations ترند را با همین سلیقه رتبه‌بندی می‌کند. |
+| `finance-currency` | WIRED | currency.js → getCurrencyRate | هر شکل نوشته‌شده‌ی ارز (دلار/usd/dollar/Eur/یورو/$…) از currency.js با جدول مترادف فارسی/انگلیسی؛ بدون نام ارز، قیمت دلار تهران (TGJU). |
+| `financial-planning` | WIRED | finance.js → planBudget/checkAffordability/loanPayment/tripCost | فقط محاسبه روی عددهایی که خودت می‌دهی — هیچ عددی حدس زده نمی‌شود؛ نتیجه ورودی‌ها را برمی‌گرداند. |
+| `find-persian-subtitles` | WIRED | browse.js+formats.js → openPage (Subscene scrape)/formats.findSubtitles | شکننده — Subscene از این VM جواب ۴۰۳ می‌دهد و صفحه‌اش ضدربات است؛ وقتی باز نشود صادقانه می‌گوید و نتیجه‌ای نمی‌سازد. مسیر تازه و اصلی: subtitle-search با SubSource. اگر Subscene خالی بود و فایل ویدیو داده شده باشد، subliminal دانلود می‌کند. |
+| `game-audio-tools` | WIRED | audio.js+formats.js → mixAudio/formats.midiInfo | میکس عمومی فایل‌های صوتی؛ ابزار مخصوص صدای بازی ندارد. خواندن فایل MIDI (action=midi-info) با formats.js. |
 | `game-coding` | WIRED | games.js → buildGame | بازی تک‌فایل HTML/JS می‌سازد و node --check می‌شود. |
 | `game-dev-docs-cloning` | WIRED | git CLI → clone --depth 1 + read docs | کلون واقعی (git CLI، بدون شل) + خواندن README و فایل‌های md؛ فقط https://github.com یا gitlab.com. |
 | `game-dialogue-items-content` | WIRED | ai.js → aiText | ساخت دیالوگ/آیتم/محتوای بازی با AI؛ بدون کلید Gemini صادقانه رد می‌کند. |
 | `game-engines` | WIRED | games.js → buildGame | فقط پوسته‌ی بازی دوبعدی/سه‌بعدی؛ موتور واقعی (Unity/Godot) نیست. |
-| `game-graphics-tools` | WIRED | media.js → generateImage+sliceImage | ساخت تصویر با Pollinations و برش به تایل‌های اسپرایت با Pillow؛ مدل سه‌بعدی نمی‌سازد. |
+| `game-graphics-tools` | WIRED | media.js+formats.js → generateImage+sliceImage/formats.modelInfo/formats.modelConvert/formats.svgToPng/formats.svgOptimize | ساخت تصویر با Pollinations و برش به تایل‌های اسپرایت با Pillow؛ مدل سه‌بعدی نمی‌سازد. خواندن/تبدیل مدل سه‌بعدی (action=3d/3d-convert) و تبدیل/بهینه‌سازی SVG با formats.js. |
 | `game-knowledge` | WIRED | wiki.js → wikiLookup | اطلاعات بازی‌ها از ویکی‌پدیا (بدون کلید)؛ پایگاه مخصوص بازی (IGDB) ندارد. |
-| `github` | WIRED | dev.js → buildGithubWorkflow | فقط ساخت فایل ورک‌فلوی گیت‌هاب؛ API گیت‌هاب و پوش واقعی ندارد. |
-| `instagram` | WIRED | social.js → instagramProfile | پروفایل عمومی اینستاگرام از web_profile_info (بدون کلید)؛ وقتی اینستاگرام نشست واردشده بخواهد، صادقانه می‌گوید. پست‌کردن ندارد. |
+| `github` | WIRED | github.js → githubAction | کلاینت کامل GitHub API: خواندن عمومی بدون توکن (repo/branches/commits/file/search/issues/PRs/runs/Pages/releases/blob-verify)؛ نوشتن فقط با توکن (env GITHUB_TOKEN اول، بعد حافظه‌ی امن چت خصوصی، برچسب github-token) و فقط با تایید او — هر پوش/ساخت مخزن/PR/ایشو/سکرت/ریلیز اول پیش‌نویس با تایید/لغو می‌دهد و بدون تایید هیچ کاری نمی‌کند؛ پوش با درخت جزئی (base_tree) + تایید بلاب از مسیر API اثبات می‌شود. ثبت‌نام: ایمیل موقت + کد تایید واقعی (کپچا را ربات حل نمی‌کند)؛ ورود فقط با توکن. پوش git محلی بدون files هنوز از build.deployGit می‌آید. |
+| `goals-tracking` | WIRED | goals.js → addGoal/listGoals/updateGoal/completeGoal/addCommitment/listCommitments | هدف و تعهد ماندگار در goals.local.json؛ درصد همیشه از عددهای ذخیره‌شده حساب می‌شود. |
+| `health-review` | WIRED | health.js → logEntry/listEntries/reviewSummary | فقط رکوردهایی که خودت می‌دهی؛ خلاصه میانگین/روند است، نه توصیه‌ی پزشکی و نه تشخیص. |
+| `instagram` | WIRED | social.js+social-actions.js → instagramProfile/publishFeed/publishStory/replyComment | پروفایل عمومی اینستاگرام از web_profile_info (بدون کلید)؛ وقتی اینستاگرام نشست واردشده بخواهد، صادقانه می‌گوید. انتشار پست/استوری و پاسخ به کامنت فقط روی حساب وصل‌شده‌ی خودت — دروازه‌ی تایید (user order 2026-12-02 00:20): اول پیشنهاد با تایید/لغو (۵ دقیقه، یک‌بارمصرف)، بعد از تایید تو اجرا می‌شود و تایید مصرف می‌شود؛ بدون تایید هیچ پستی منتشر نمی‌شود. پرچم‌های CLI در کداسپیس با حساب وصل‌شده باید تایید شوند. |
 | `instagram-engagement-reading` | WIRED | social.js → instagramEngagement | لایک/کامنت واقعی پست‌های اخیر از همان endpoint عمومی اینستاگرام؛ وقتی نشست بخواهد صادقانه می‌گوید. |
-| `instagram-page-monitoring` | WIRED | social.js → instagramMonitor | پایش با خط مبنای ذخیره‌شده (دنبال‌کننده/پست)؛ تغییر واقعی را گزارش می‌کند، نه حدس. |
+| `instagram-page-monitoring` | WIRED | social.js+social-watch.js → instagramMonitor/addWatch/checkWatch | پایش با خط مبنای ذخیره‌شده (دنبال‌کننده/پست)؛ تغییر واقعی را گزارش می‌کند، نه حدس. دیده‌بان دائمی هم با action=watch ثبت می‌شود. |
 | `join-clips-speed` | WIRED | media.js → joinClips/speedVideo | چسباندن کلیپ‌ها و تغییر سرعت با ffmpeg؛ به فایل ورودی نیاز دارد. |
+| `jellykit-tools` | WIRED | jellykit.js → runJellykitTool | ابزارهای JellyKit: native اول (عکس/PDF/متن با ابزارهای باکس) و صفحه‌ی واقعی JellyKit در مرورگر برای بقیه؛ ویرایشگرهای چندمرحله‌ای، دوربین و ابزارهای رمزی وصل نیستند. |
+| `knowledge-organization` | WIRED | drive.js → listDriveFiles/searchDriveFiles/readDoc | ابزار Drive/Docs وصل است؛ حساب وصل نیست — بدون GOOGLE_DRIVE_TOKEN صادقانه رد می‌کند (NEEDS-ACCOUNT). |
 | `language-learning` | WIRED | skills.js → dictionaryLookup (+aiText gloss) | معنی/تلفظ/مثال از dictionaryapi.dev (بدون کلید) + توضیح فارسی با AI وقتی کلید باشد؛ بدون کلید فقط دیکشنری برمی‌گردد. |
 | `link-health-check` | WIRED | browse.js → openPage | باز کردن واقعی صفحه و گزارش وضعیت؛ بدون مرورگر صادقانه رد می‌کند. |
 | `live-scores-fixtures` | WIRED | knowledge.js → liveScores | نتایج زنده از ESPN (FotMob/SofaScore از این VM جواب نمی‌دهند)؛ منبع جواب‌دهنده نام برده می‌شود. |
+| `livetv` | WIRED | livetv.js → refreshLists/listChannels/findChannel/checkChannel/getEpg/playChannel | تلویزیون زنده از فهرست‌های عمومی M3U (iptv-org): تازه‌سازی، جست‌وجوی کانال با نام، بررسی زنده‌ی در دسترس بودن، راهنمای برنامه‌ها (EPG) وقتی منبع عمومی جواب بدهد، و پخش از مسیر RTMP موجود (stream.js) — بدون ورود یوزربات. فهرست عمومی عوض می‌شود؛ کانال تضمین‌شده نیست. دروازه‌ی تایید (00:20): پخش (streaming) فقط بعد از پیشنهاد + تایید تو (۵ دقیقه، یک‌بارمصرف)؛ فهرست/بررسی/EPG خواندنی‌اند و تایید نمی‌خواهند. |
+| `file-operations` | WIRED | file-ops.js → renameFile/renameBatch/convertAnyFormat/saveLinkAsFile/shareFileAsLink/extractFrame/extractFrames/makeContactSheet/extractArchive/extractImagesFromPdf/extractTextFromPdf/extractEmbedded | تغییر فرمت (transform/docs)، تغییر نام تکی و دسته‌ای با الگو ({n}/{name}/{ext}/{date} یا جایگزینی متن، با dryRun)، لینک→فایل (downloads.js)، فایل→لینک (rclone Drive وقتی وصل است؛ هاست ناشناس از این سرور در دسترس نیست و صادقانه رد می‌کند؛ ارسال در خود تلگرام مسیر کار است)، فریم/اسکرین‌شات و شیت تماس از ویدئو (ffmpeg)، استخراج zip/tar/7z/rar و عکس/متن PDF و فایل‌های جاسازی‌شده‌ی docx/pptx/xlsx. هیچ «انجام شد»ی بدون تایید فایل روی دیسک. دروازه‌ی تایید (00:20): تغییر نام (تکی/دسته‌ای) و اشتراک فایل فقط بعد از پیشنهاد + تایید تو (۵ دقیقه، یک‌بارمصرف)؛ تبدیل/استخراج/فریم/دانلود پیش‌نویس‌اند و تایید نمی‌خواهند. |
 | `maps-places` | WIRED | live.js → searchPlaces | جست‌وجوی مکان؛ بدون کلید. |
 | `match-player-analysis` | WIRED | knowledge.js → fotmobMatches + searchTransfermarkt | بازی‌های روز از FotMob؛ با نام بازیکن، پروفایل/باشگاه/ارزش بازار از Transfermarkt. از این VM در تست ۲۰۲۶-۱۲-۰۱ جواب ۴۰۴ می‌داد و ممکن است از کداسپیس کار کند؛ آمار لحظه‌ای مسابقه را ندارد. |
-| `media-editing` | WIRED | media.js → trimVideo | برش ویدیو با ffmpeg؛ به فایل ورودی نیاز دارد. |
+| `media-editing` | WIRED | transform.js → trim/crop/resize/convert/compress/volume/metadata/thumbnail | برش/کراپ/تغییر اندازه/تبدیل/فشرده‌سازی/صدا/اطلاعات فایل با transform.js (ffmpeg + Pillow)؛ هر خروجی روی دیسک تایید می‌شود. به فایل ورودی نیاز دارد. |
+| `meeting-follow-up` | WIRED | meeting.js → followUp | تصمیم‌ها + کارهای مسئول‌دار از متن جلسه؛ خروجی فایل .md واقعی است (و .docx اگر بخواهی) و روی دیسک تایید می‌شود. |
 | `meme-maker` | WIRED | media.js → quoteCard | کارت متنی با Pillow؛ قالب میم و عکس پس‌زمینه‌ی میم ندارد. |
 | `morning-briefing` | WIRED | live.js → getWeather+searchNews (composite) | ترکیبی: هوای شهر + سرخط خبرها؛ گزارش زمان‌بندی‌شده ندارد. |
 | `new-releases-episode-tracking` | WIRED | knowledge.js → tmdbTrending + tvSchedule | از ترند هفتگی TMDB به‌عنوان جایگزین استفاده می‌شود + سریال‌های امروز (tvSchedule)؛ فید مخصوص «تازه‌ها» ندارد و ساعت پخش هر قسمت را نمی‌دهد. |
-| `news-all-fields` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر؛ دسته‌بندی موضوعی جداگانه ندارد. |
+| `news-all-fields` | WIRED | live.js → searchNewsBySkill | خبر همه‌ی حوزه‌ها با جست‌وجوی زنده؛ بدون فیلتر موضوعی (جست‌وجوی پایه). |
 | `news-analysis` | WIRED | live.js+ai.js → searchNews+aiText (composite) | ترکیبی: خبر زنده + تحلیل واقعی با AI (خلاصه، نکته‌های کلیدی، روند)؛ بدون کلید Gemini تحلیل صادقانه رد می‌شود. |
-| `news-gathering-sources` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر از DuckDuckGo. |
-| `news-understanding-topics` | WIRED | live.js → searchNews | فقط خبر خام می‌آورد؛ توضیح موضوع جداگانه ندارد. |
-| `news-updates-sources` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر از DuckDuckGo. |
-| `occasions-events` | WIRED | calendar.js → upcomingOccasions+listEvents | مناسبت‌های ایرانی از تقویم جلالی (dates.js) محاسبه می‌شوند؛ رویدادهای شخصی از calendar.local.json. |
-| `other-social` | WIRED | live.js → searchWeb | جست‌وجوی زنده‌ی پروفایل/صفحه در شبکه‌های دیگر؛ اتصال مستقیم (لاگین/پست) ندارد. |
-| `page-watcher` | WIRED | schedule.js → Scheduler.addWatcher(page) | دیده‌بان صفحه با هش؛ فقط وقتی ربات بیدار است چک می‌شود (۳۰ دقیقه‌ای). |
+| `news-gathering-sources` | WIRED | live.js → searchNewsBySkill | خبر با فیلتر «منابع خبری» — جست‌وجو روی منابع خبر متمرکز است. |
+| `news-understanding-topics` | WIRED | live.js → searchNewsBySkill | خبر با فیلتر «تحلیل موضوع» — سرخط‌ها با زمینه‌ی تحلیلی جست‌وجو می‌شوند. |
+| `news-updates-sources` | WIRED | live.js → searchNewsBySkill | خبر با فیلتر «آخرین خبر» — تازه‌ترین به‌روزرسانی‌ها جست‌وجو می‌شوند. |
+| `ocr-text` | WIRED | formats.js → ocrImage/ocrPdf | خواندن واقعی متن از عکس/اسکرین‌شات با tesseract (فارسی+انگلیسی+عربی)؛ PDF اسکن‌شده با ocrmypdf به PDF قابل‌جست‌وجو + فایل متنی تبدیل می‌شود. اگر ابزار نصب نباشد صادقانه رد می‌کند. |
+| `office-files` | WIRED | office.js → createOffice/editOffice/convertOffice/compressOffice/extractOffice/summarizeOffice | ساخت/ویرایش/تبدیل (soffice)/فشرده‌سازی/استخراج/خلاصه‌ی docx/xlsx/pptx/pdf؛ هر خروجی روی دیسک تایید می‌شود و موفقیت فقط بعد از تایید گفته می‌شود. فشرده‌سازی PDF نیست (Ghostscript نصب نیست). |
+| `occasions-events` | WIRED | calendar.js+holidays.js → upcomingOccasions+listEvents+getHolidays | مناسبت‌های ایرانی از تقویم جلالی (dates.js) محاسبه می‌شوند؛ رویدادهای شخصی از calendar.local.json. تعطیلات رسمی هر کشور دیگر (country مثل US، DE، TR) از Nager.Date (رایگان، بدون کلید) خوانده می‌شود؛ برای ایران Nager داده‌ای ندارد (HTTP 204 — اثبات‌شده) و مناسبت‌های جلالی همان منبع درست‌اند. READ-ONLY است و تایید نمی‌خواهد. |
+| `other-social` | WIRED | platforms.js → platformSearch | جست‌وجو در هر پلتفرم از ماتریس پلتفرم‌ها (platforms.js): ردیت (JSON عمومی)، توییچ/دیلی‌موشن/ویمئو (yt-dlp)، بقیه از social-watch. لینکدین/اسنپ‌چت/دیسکورد مسیر تاییدشده‌ای ندارند و صادقانه رد می‌شوند. |
+| `page-watcher` | WIRED | social-watch.js → addWatch/checkWatch/listWatches/removeWatch | دیده‌بان صفحه/پروفایل/قیمت با هش و خط مبنا؛ فقط روی تغییر واقعی گزارش می‌دهد، حداکثر ساعتی یک بار. دیده‌بان قدیمی schedule.js هم هنوز هست. |
+| `pdf-tools` | WIRED | formats.js → pdfMerge/pdfSplit/pdfCompress | ادغام/جدا کردن PDF با pypdf و فشرده‌سازی واقعی با qpdf — مستقیم، بدون مرورگر (ادغام/جدا در JellyKit هم هست؛ فشرده‌سازی آن‌جا فقط از راه مرورگر است). هر خروجی روی دیسک تایید می‌شود؛ تعداد صفحه و اندازه‌ی واقعی گزارش می‌شود. |
+| `payment-preparation` | WIRED | payments.js → preparePaymentDraft/refusePayment | فقط پیش‌نویس پرداخت با تایید تو — ربات کیف پول ندارد و هیچ پولی جابه‌جا نمی‌کند. |
 | `persian-subtitle-translation` | WIRED | ai.js+subtitles.js → aiTransformSrt | ترجمه‌ی زیرنویس با AI؛ تایم‌استمپ‌ها حرف‌به‌حرف از اصل کپی می‌شوند و اگر تعداد کیوها نخورد، نتیجه رد می‌شود. بدون کلید Gemini صادقانه رد می‌کند. |
 | `persian-text-on-video` | WIRED | media.js → burnTextVideo | سوزاندن متن فارسی روی ویدیو با ffmpeg؛ به فایل ورودی نیاز دارد. |
-| `photo-slideshow-music` | WIRED | media.js → slideshow | اسلایدشو با زوم آرام (Ken Burns)؛ دست‌کم دو عکس می‌خواهد. |
-| `pinterest` | WIRED | social.js → pinterestProfile | پروفایل عمومی پینترست از صفحه‌ی عمومی (بدون کلید)؛ وقتی پینترست ورود بخواهد، صادقانه می‌گوید. |
-| `pollinations-image-generation` | WIRED | media.js → generateImage | ساخت عکس با Pollinations (رایگان، محدودیت ۱ عکس در ۴۵ ثانیه)؛ فایل خروجی روی دیسک تایید می‌شود. |
+| `photo-slideshow-music` | WIRED | create.js → makeSlideshow | اسلایدشو با زوم آرام (Ken Burns)؛ دست‌کم دو عکس می‌خواهد. |
+| `pinterest` | WIRED | social.js+downloads.js → pinterestProfile/downloadAny | پروفایل عمومی پینترست از صفحه‌ی عمومی (بدون کلید)؛ وقتی پینترست ورود بخواهد، صادقانه می‌گوید. دانلود رسانه‌ی پین با yt-dlp؛ ساخت پین ندارد (به Pinterest API نیاز دارد). |
+| `pollinations-image-generation` | WIRED | create.js → generateImage | ساخت عکس با Pollinations (رایگان، ۱ عکس در ۴۵ ثانیه)؛ روی ۴۰۲ یک بار بعد از ۶۰ ثانیه دوباره امتحان می‌شود. فایل خروجی روی دیسک تایید می‌شود. این ساخت عکس است، نه پوستر فیلم. |
 | `powerpoint-presentations` | WIRED | docs.js → createDoc(pptx) | ساخت واقعی pptx با python-pptx؛ در کداسپیس از setup-media-tools.sh نصب می‌شود. |
 | `price-tracking-analysis` | WIRED | schedule.js → Scheduler.addWatcher(price) | دیده‌بان قیمت: عدد صفحه را می‌خواند و با تغییر هشدار می‌دهد؛ فقط وقتی ربات بیدار است. |
-| `product-checking-reviews` | WIRED | live.js → searchWeb | جست‌وجوی زنده‌ی نقدها و بررسی‌ها؛ تجمیع امتیاز از چند فروشگاه ندارد. |
+| `product-checking-reviews` | WIRED | shopping.js → productReviews | نقد و نظر خریداران با منبع؛ خلاصه با AI وقتی هست و استخراجی وقتی نیست. تجمیع امتیاز عددی ندارد (منابع امتیاز یکسان نمی‌دهند). |
 | `product-search-lists` | WIRED | live.js → searchWeb | جست‌وجوی زنده‌ی کالا؛ لیست قیمت فروشگاه‌ها را تجمیع نمی‌کند. |
-| `reminders-notes` | WIRED | schedule.js → Scheduler.addReminder/addNote | یادآوری دقیقه‌ای + یادداشت متنی؛ فقط وقتی ربات بیدار است زنگ می‌خورد. |
+| `qr-codes` | WIRED | formats.js → qrMake/qrRead | ساخت QR واقعی با qrencode (متن/لینک → PNG) و خواندن QR/بارکد از عکس با zbarimg. اگر ابزار نصب نباشد صادقانه رد می‌کند؛ وقتی QRای در عکس نیست چیزی اختراع نمی‌شود. |
+| `reminders-notes` | WIRED | schedule.js → Scheduler.addReminder/addNote/listNotes/searchNotes | یادآوری دقیقه‌ای + یادداشت متنی (ذخیره، لیست، جست‌وجو در یادداشت‌های خودت)؛ فقط وقتی ربات بیدار است زنگ می‌خورد. یادداشت‌ها در schedules.local.json می‌مانند. |
 | `render-screenshots` | WIRED | browse.js → openPage(screenshot) | اسکرین‌شات واقعی با Playwright؛ بدون مرورگر صادقانه رد می‌کند. |
-| `reverse-api-engineer` | WIRED | apitap.js → discover | کشف endpoint با ApiTap CLI؛ بدون CLI صادقانه رد می‌کند. |
+| `reverse-api-engineer` | WIRED | build.js → extractFromApp | استخراج از APK (androguard/apktool/jadx) یا وب‌اپ (fetch + باندل‌ها + endpoint) — همه به‌صورت فایل واقعی روی دیسک + گزارش؛ ابزار نصب‌نشده صادقانه گزارش می‌شود. ApiTap CLI جداگانه با مهارت apitap می‌ماند. |
 | `run-optimize-games` | WIRED | games.js → verifyGame | بررسی سینتکس + تست دود با مرورگر؛ به فایل بازی نیاز دارد. |
 | `scheduled-reports` | WIRED | reports.js → buildReport/scheduleReport | گزارش واقعی از داده‌ی زنده (هوا/خبر/دلار/طلا/نتایج زنده) + زمان‌بندی با Scheduler؛ محتوای هر ارسال در زمان ارسال از اول ساخته می‌شود، نه از حافظه. |
-| `security-passwords` | WIRED | secrets.js → generatePassword/passwordStrength | ساخت پسورد تصادفی با crypto + سنجش قدرت؛ پسوردها ذخیره نمی‌شوند (فقط transient-secrets ذخیره‌ی موقت دارد). |
+| `security-passwords` | WIRED | secrets.js → generatePassword/generatePassphrase/passwordStrength | ساخت پسورد تصادفی با crypto + عبارت عبور قابل‌حفظ (۴ کلمه + عدد، action=passphrase) + سنجش قدرت؛ پسوردها ذخیره نمی‌شوند (فقط transient-secrets ذخیره‌ی موقت دارد). |
+| `self-diagnostics` | WIRED | selftest.js → runSelfTest/checkDiskGuard | خودآزمایی ربات (/selftest): دیسک با کف ۸ GB، کلید Gemini (فقط هست/نیست)، ابزارهای اصلی و ابزارهای قضاوتی، کتابخانه‌های پایتون، داده‌ی فارسی tesseract، مرورگر، اندازه‌ی فایل‌های وضعیت — هر چک با دلیل واقعی گذشت/نگذشت. نگهبان دیسک: زیر ۱۰ GB هشدار، زیر ۸ GB بحرانی. کلیدها هرگز چاپ نمی‌شوند. |
 | `selling-listing-design` | WIRED | ai.js → aiText | متن آگهی فروش (عنوان + توضیح + برچسب) با AI؛ ثبت آگهی در سایت فروشگاهی انجام نمی‌شود. |
-| `server-file-management` | WIRED | node:fs → listServerFiles | فقط لیست و مشخصات فایل/پوشه (خواندنی)؛ آپلود و حذف از مسیر مهارت انجام نمی‌شود. |
+| `server-file-management` | WIRED | node:fs → listServerFiles/uploadServerFile/deleteServerFile | لیست + آپلود (کپی فایل) + حذف فایل، همه داخل پوشه‌ی مجاز (SERVER_FILES_DIR، پیش‌فرض پوشه‌ی کاری)؛ حذف تایید می‌خواهد (دکمه‌ی تایید/لغو در چت) و فرار از پوشه رد می‌شود؛ «حذف نام‌فایل» هم از متن چت خوانده می‌شود. رونویسیِ فایلِ موجود هم تایید می‌خواهد (کارت تایید/لغو، یک بار مصرف، ۵ دقیقه). |
 | `server-rebuild-backup` | WIRED | backup.js → createBackup | بکاپ tar.gz واقعی از پوشه + فهرست فایل‌ها (مانیفست)؛ بازسازی سرور (نصب دوباره) انجام نمی‌شود. |
 | `server-security-guard` | WIRED | backup.js → checkSecurity | بررسی واقعی به‌روزرسانی‌های امنیتی (apt list --upgradable)؛ فقط روی سرور دبیان/اوبونتو، و چیزی را نصب یا وصله نمی‌کند. |
 | `server-status` | WIRED | node:os → serverStatus | آپتایم، حافظه، لود و دیسک واقعی سرور؛ بدون دسترسی به وضعیت کداسپیس از بیرون. |
 | `settings-backup` | WIRED | backup.js → createBackup | بکاپ tar.gz واقعی از پوشه‌ی تنظیمات + تایید با خواندن فهرست؛ بازیابی خودکار ندارد. |
 | `shopping-site-extraction` | WIRED | browse.js → openPage | خواندن واقعی صفحه‌ی فروشگاه با Playwright؛ استخراج ساخت‌یافته‌ی قیمت/موجودی ندارد. |
+| `shopping-assistant` | WIRED | shopping.js → comparePrices/productReviews/prepareOrder | قیمت زنده (Torob API + جست‌وجو) با منبع و زمان چک؛ نقد خریداران با منبع؛ سفارش فقط پیش‌نویس با تایید تو — هیچ خریدی اجرا نمی‌شود. |
 | `site-bot-health-checks` | WIRED | browse.js → openPage | باز کردن واقعی صفحه و گزارش وضعیت؛ چک عمیق سلامت ربات ندارد. |
-| `song-identification-music` | WIRED | music.js → identifySong | تشخیص واقعی: فایل صوتی با AudD (نیاز به AUDD_API_TOKEN)؛ متن ترانه/نام آهنگ با MusicBrainz + پیش‌نمایش iTunes (بدون کلید). فایل کامل کپی‌رایت‌دار نمی‌دهد. |
-| `soundcloud` | WIRED | social.js → soundcloudResolve/soundcloudSearch | آدرس مستقیم آهنگ با oEmbed (بدون کلید)؛ جست‌وجوی کامل API به SOUNDCLOUD_CLIENT_ID نیاز دارد — بدون آن جست‌وجوی وب با همان برچسب برمی‌گردد. |
+| `song-identification-music` | WIRED | music.js+platforms.js → identifySong/shazamIdentify | تشخیص واقعی: فایل صوتی با AudD (نیاز به AUDD_API_TOKEN)؛ متن ترانه/نام آهنگ با MusicBrainz + پیش‌نمایش iTunes (بدون کلید). Shazam مسیر تاییدشده‌ای ندارد — تشخیص با AudD انجام می‌شود و همان‌جا گفته می‌شود. فایل کامل کپی‌رایت‌دار نمی‌دهد. |
+| `soundcloud` | WIRED | social.js+downloads.js → soundcloudResolve/soundcloudSearch/downloadAny | آدرس مستقیم آهنگ با oEmbed (بدون کلید)؛ جست‌وجوی کامل API به SOUNDCLOUD_CLIENT_ID نیاز دارد — بدون آن جست‌وجوی وب با همان برچسب برمی‌گردد. دانلود صوتی با yt-dlp. |
 | `sports-conversion-tools` | WIRED | sports.js → convert/matchTime | تبدیل واحد ورزشی (سرعت/مسافت/وزن/قد) + ساعت مسابقه در منطقه‌ی زمانی + تاریخ جلالی؛ تبدیل ارز نیست. |
 | `sports-knowledge` | WIRED | wiki.js → wikiLookup | دانش عمومی ورزش از ویکی‌پدیا (بدون کلید)؛ آمار زنده‌ی بازیکن ندارد. |
 | `sports-recognition` | WIRED | ai.js+wiki.js → aiVisionImage/wikiLookup | تشخیص از روی عکس با بینایی Gemini (aiVisionImage)؛ بدون کلید صادقانه رد می‌شود. توصیف متنی مسابقه با ویکی‌پدیا؛ تیم/بازیکن فقط وقتی واقعاً معلوم است نام برده می‌شود. |
 | `sports-reminders-alerts` | WIRED | alerts.js → checkAlerts/scheduleAlerts | هشدار از فید زنده‌ی نتایج (FotMob/SofaScore/ESPN) + تیم‌های دنبال‌شده؛ فقط روی تغییر واقعی (گل/وضعیت) هشدار می‌دهد. زمان‌بندی با Scheduler است و در زمان اجرا دوباره checkAlerts صدا زده می‌شود. |
 | `sports-setup` | WIRED | sports.js → followTeam/listFollows/unfollowTeam | دنبال‌کردن تیم در sports.local.json (الگوی watchlist.js)؛ هشدار خودکار نتیجه ندارد. |
 | `sports-transfer-news` | WIRED | live.js → searchNews | خبر نقل‌وانتقالات از جست‌وجوی زنده. |
-| `spotify` | WIRED | social.js → spotifySearch | جست‌وجوی واقعی اسپاتیفای با client-credentials؛ به SPOTIFY_CLIENT_ID و SPOTIFY_CLIENT_SECRET نیاز دارد — بدون آن‌ها صادقانه رد می‌کند. |
-| `sticker-gif-maker` | WIRED | media.js → makeGif | گیف واقعی با ffmpeg palettegen (عکس ۳ ثانیه، ویدیو حداکثر ۱۰ ثانیه) + متن فارسی اختیاری؛ استیکر تلگرام (tgs/webp) نمی‌سازد. |
+| `spotify` | WIRED | social.js+downloads.js+social-actions.js → spotifySearch/downloadAny/spotifySearchCli | جست‌وجوی واقعی اسپاتیفای با client-credentials یا CLI متصل؛ دانلود با spotdl (نصب زمان دیپلوی، هنوز تایید نشده). ذخیره/حذف از کتابخانه‌ی خودت فقط با تایید تو — دروازه‌ی تایید (00:20): پیشنهاد + تایید/لغو، ۵ دقیقه، یک‌بارمصرف؛ بدون تایید هیچ تغییری در کتابخانه‌ات نمی‌شود. |
+| `sticker-gif-maker` | WIRED | create.js → makeGif/makeStaticSticker/makeVideoSticker | گیف واقعی با ffmpeg palettegen + gifsicle -O3 و متن فارسی اختیاری؛ استیکر ثابت webp ‏۵۱۲×۵۱۲ و استیکر ویدیویی webm ‏(VP9، حداکثر ۳ ثانیه). استیکر متحرک .tgs مسیر تاییدشده‌ای ندارد و صادقانه رد می‌شود. |
 | `study-buddy-arshad` | WIRED | knowledge.js → searchPapers | جست‌وجوی مقاله از OpenAlex؛ جزوه‌ی ارشد و محتوای درسی ندارد. |
+| `subscription-management` | WIRED | vpn.js → parseSubscription/buildSubscription/testSubscription/b64encode/b64decode | سابسکریپشن base64 یا متن ساده را می‌خواند، هر خط خراب را گزارش می‌کند، همه‌ی کانفیگ‌ها را TCP تست می‌کند و سریع‌ترین‌ها را با Xray کامل تست می‌کند؛ سابسکریپشن تازه هم می‌سازد. |
 | `subtitle-correction` | WIRED | ai.js+subtitles.js → aiTransformSrt | اصلاح متن کیوها با AI؛ تایم‌استمپ‌ها از اصل کپی می‌شوند و تعداد کیوها چک می‌شود. بدون کلید Gemini صادقانه رد می‌کند. |
-| `subtitle-creation` | WIRED | subtitles.js → buildSrtFromTranscript/buildSrtFromSegments | ساخت واقعی SRT از متن (زمان‌بندی خودکار) یا از بخش‌های زمان‌دار؛ اعتبارسنجی + ممیزی قبل از تحویل. رونویسی از فایل صوتی به Whisper نیاز دارد که نصب نیست — صادقانه رد می‌شود. |
+| `subtitle-creation` | WIRED | subtitles.js+formats.js → buildSrtFromTranscript/buildSrtFromSegments/formats.transcribe | ساخت واقعی SRT از متن (زمان‌بندی خودکار) یا از بخش‌های زمان‌دار؛ اعتبارسنجی + ممیزی قبل از تحویل. رونویسی از فایل صوتی با faster-whisper انجام می‌شود؛ اگر نصب نباشد صادقانه رد می‌شود. |
 | `subtitle-formats-styling` | WIRED | subtitles.js → srtToVtt/vttToSrt/srtToAss | تبدیل واقعی SRT به VTT و ASS (با اندازه‌ی فونت و رنگ) و برعکس؛ استایل پیشرفته‌ی ASS (پوزیشن/انیمیشن) ندارد. |
 | `subtitle-quality-audit` | WIRED | subtitles.js → auditSrt | ممیزی واقعی SRT: هم‌پوشانی، خط طولانی، سرعت خواندن، مدت خیلی کوتاه/طولانی — بدون AI. |
-| `subtitle-sync-timing` | WIRED | subtitles.js → syncSubtitle | همگام‌سازی درشت با ffmpeg silencedetect (شروع گفتار در برابر اولین کیو)؛ همگام‌سازی دقیق کلمه‌به‌کلمه به Whisper نیاز دارد که نصب نیست. |
+| `subtitle-search` | WIRED | subsource.js → searchSubtitles/downloadSubtitle | جست‌وجوی زنده‌ی زیرنویس از SubSource (فارسی پیش‌فرض) + دانلود ZIP، بازکردن SRT (پک فصل: انتخاب قسمت S01E02) و اعتبارسنجی parseSrt روی دیسک قبل از تحویل؛ بدون کلید SUBSOURCE_API_KEY صادقانه رد می‌کند و چیزی نمی‌سازد. کلید فقط از محیط خوانده می‌شود، هرگز در فایل/لاگ نیست. اولین اجرای زنده با کلید واقعی باید نام پارامترها و فیلدهای JSON را تایید کند — کلاینت چند اسم فیلد را می‌پذیرد و به‌جای حدس‌زدن رد می‌کند. |
+| `subtitle-sync-timing` | WIRED | subtitles.js+formats.js → syncSubtitle/formats.syncSubtitles | همگام‌سازی درشت با ffmpeg silencedetect؛ همگام‌سازی خودکار دقیق با ffsubsync با action=auto (ویدیو + srt). همگام‌سازی دقیق کلمه‌به‌کلمه به Whisper نیاز دارد که نصب نیست. |
 | `supabase` | WIRED | cloud.js → supabaseQuery/supabaseInsert | کلاینت واقعی Supabase REST؛ به SUPABASE_URL و SUPABASE_ANON_KEY (یا SERVICE_ROLE_KEY) نیاز دارد — بدون آن‌ها صادقانه رد می‌کند. |
-| `telegram-bot-building` | WIRED | dev.js → buildBotScaffold | اسکلت واقعی ربات تلگرام؛ دیپلوی نمی‌کند. |
-| `telegram-bot-creation` | WIRED | dev.js → buildBotScaffold | اسکلت واقعی ربات تلگرام؛ ساخت ربات در BotFather را انجام نمی‌دهد. |
+| `telegram-bot-building` | WIRED | build.js → buildBot | ساخت واقعی ربات تلگرام (Telegraf / node-telegram-bot-api / python-telegram-bot / zero-dep) — تست + فایل تحویلی تاییدشده؛ دیپلوی نمی‌کند. |
+| `telegram-bot-creation` | WIRED | build.js → buildBot | ساخت واقعی ربات تلگرام؛ ساخت ربات در BotFather هنوز کار خودت است (توکن را خودت می‌گیری و در .env می‌گذاری) — اسکلت + تست + فایل تحویلی این‌جاست. |
 | `telegram-channel-group-management` | WIRED | telegram.js → getChat/getChatAdministrators/getChatMemberCount | خواندن اطلاعات کانال/گروه + فهرست ادمین‌ها + تعداد اعضا از Bot API؛ تغییر تنظیمات (حذف/بن) ندارد و فقط وقتی ربات ادمین است جواب می‌دهد. |
 | `telegram-messaging` | WIRED | telegram.js → sendMessage | ارسال واقعی پیام از Bot API (telegram.js، نه server.js — تا چرخه‌ی require پیش نیاید)؛ بدون توکن صادقانه رد می‌کند. |
 | `telegram-public` | WIRED | live.js → fetchText (t.me/s scrape) | خواندن صفحه‌ی عمومی t.me/s/کانال (بدون لاگین)؛ پیام‌های خصوصی و کانال‌های خصوصی را نمی‌خواند و اگر تلگرام ضدربات جواب بدهد صادقانه می‌گوید. |
@@ -131,35 +154,41 @@
 | `telegram-streaming` | WIRED | stream.js → StreamController.start | فقط وقتی یوزربات وارد شده و کداسپیس روشن است؛ وگرنه صادقانه رد می‌کند. |
 | `telegram-streaming-userbot` | WIRED | userbot-login.js+stream.js → status()+StreamController.start | اول وضعیت ورود یوزربات چک می‌شود؛ اگر وارد نشده صادقانه می‌گوید (ورود با /userbot) و پخش شروع نمی‌شود. |
 | `temp-email-accounts` | WIRED | tempmail.js → getAddress/checkEmail/fetchEmail | ایمیل موقت واقعی از GuerrillaMail (بدون کلید)؛ محدودیت نرخ (۵ ثانیه) و سقف ۳ آدرس در هر اجرا — برای اسپم یا دور زدن ممنوعیت نیست. |
-| `thumbnails` | WIRED | media.js → grabFrame | گرفتن فریم از ویدیو با ffmpeg؛ به فایل ورودی نیاز دارد. |
-| `tiktok` | WIRED | social.js → tiktokProfile/tiktokVideos | پروفایل و ویدیوهای تیک‌تاک از TikWM (عمومی، بدون کلید) با شمار واقعی دنبال‌کننده/بازدید/لایک. |
-| `time-timezones` | WIRED | dates.js → gregorianToJalali/formatJalali | تبدیل تاریخ میلادی/جلالی؛ ساعت جهانی (timezone) جداگانه ندارد. |
+| `temp-email` | WIRED | temp-email.js+temp-approval.js → createEmail/listInbox/readMessage/pollInbox/waitForCode | ایمیل موقت واقعی، چند سرویس (GuerrillaMail تاییدشده از این VM؛ mail.tm نیمه‌تایید، 1secmail تاییدنشده) + پایش اینباکس و فوروارد پیام تازه با کد. قانون صداقت: هر «انجام شد» فقط بعد از اجرای واقعی + تایید، با evidence در جواب. دروازه‌ی تایید (user order 2026-12-02 00:20): ساختن ایمیل (new) و استفاده از کد در یک ثبت‌نام (use) فقط با پیشنهاد + تایید تو (تایید/لغو، ۵ دقیقه، یک‌بارمصرف)؛ خواندن اینباکس (check/read/wait/code/list) بدون تایید است. پایش، کار طولانی است و از همان پیام وضعیت زنده + دکمه‌ی توقف (onProgress/shouldStop) استفاده می‌کند — هیچ دکمه‌ی مرده‌ای نیست. |
+| `temp-numbers` | WIRED | temp-number.js+temp-approval.js → listNumbers/getInbox/waitForSmsCode/paidBalance/paidGetNumber | شماره‌ی موقت واقعی: freephonenum.com تاییدشده از این VM (صفحه‌ی شماره + پیام واقعی خوانده شد)؛ receive-smss.com تاییدنشده، sms24.me از این VM مسدود (۴۰۳). کد از همان سایت خوانده می‌شود، نه حدس زده. شماره‌ی عمومی: کدش را همه می‌بینند (هشدار یک‌بار). دروازه‌ی تایید (user order 2026-12-02 00:20): استفاده از شماره/کد در یک ثبت‌نام (use) فقط با پیشنهاد + تایید تو (تایید/لغو، ۵ دقیقه، یک‌بارمصرف)؛ خواندن اینباکس و پایش کد (list/inbox/wait/code/balance) بدون تایید است. پولی فقط موجودی چک می‌کند — خرید هرگز بدون تایید صریح و سقف قیمت انجام نمی‌شود و در این نسخه اصلا وصل نیست؛ هیچ پولی خرج نمی‌شود. پایش، کار طولانی است و از همان پیام وضعیت زنده + دکمه‌ی توقف استفاده می‌کند. |
+| `thumbnails` | WIRED | transform.js → makeThumbnail/makeImageThumbnail | گرفتن فریم از ویدیو با ffmpeg یا بندانگشتی از عکس با Pillow؛ به فایل ورودی نیاز دارد. |
+| `tiktok` | WIRED | social.js+downloads.js → tiktokProfile/tiktokVideos/downloadAny | پروفایل و ویدیوهای تیک‌تاک از TikWM (عمومی، بدون کلید) با شمار واقعی؛ دانلود با yt-dlp (با/بدون صدا). آپلود ندارد. |
+| `time-timezones` | WIRED | dates.js+worldtime.js → worldClock+gregorianToJalali+getWorldTime | ساعت جهانی (Intl، بدون API) برای تهران و ۱۱ منطقه‌ی دیگر + تبدیل تاریخ میلادی/جلالی؛ منطقه‌ی نامعتبر با نام گزارش می‌شود. نام شهر (تهران، لندن…) اول به شناسه‌ی IANA برگردانده می‌شود، بعد ساعت Intl حساب می‌شود. ساعت زنده از timeapi.io (اول) و WorldTimeAPI (دوم) هم خوانده می‌شود — هر دو رایگان و بدون کلید؛ اگر از این شبکه جواب ندادند، ساعت Intl برگشته و خطای زنده جداگانه گفته می‌شود (هرگز ساعت حدسی). READ-ONLY است و تایید نمی‌خواهد. |
 | `transient-secrets` | WIRED | secrets.js → put/get/list/remove | راز موقت فقط در حافظه (پیش‌فرض ۱۰ دقیقه، حداکثر ۱ ساعت)، بعد از یک بار خواندن پاک می‌شود و با ریستارت ربات از بین می‌رود؛ روی دیسک نمی‌نشیند. |
 | `transitions-intro-outro` | WIRED | media.js → transitionJoin | چسباندن کلیپ با ترنزیشن xfade؛ به فایل‌های ورودی نیاز دارد. |
-| `translation-general` | WIRED | ai.js → aiText | ترجمه‌ی عمومی با AI؛ بدون کلید Gemini صادقانه رد می‌کند. |
-| `travel` | WIRED | live.js → searchWeb+getWeather (composite) | ترکیبی: جست‌وجوی پرواز/هتل + آب‌وهوای مقصد + تاریخ جلالی؛ رزرو واقعی و قیمت لحظه‌ای ندارد. |
+| `translation-general` | WIRED | translate.js → translateText (AI -> DeepL -> MyMemory) | ترجمه‌ی عمومی با زنجیره‌ی AI ← DeepL (کلید DEEPL_API_KEY، ۵۰۰٬۰۰۰ حرف/ماه رایگان؛ فارسی را پشتیبانی نمی‌کند) ← MyMemory (رایگان، بدون کلید؛ سقف روزانه‌ی IP مشترک ۵٬۰۰۰ حرف — وقتی تمام شد صادقانه می‌گوید). هر خط با نام مسیر جواب‌دهنده برمی‌گردد؛ READ-ONLY است و تایید نمی‌خواهد. |
+| `travel` | WIRED | travel.js → planTrip | پرواز/هتل/رستوران/رویداد + هوا و پیش‌بینی ۷ روزه + تاریخ جلالی + جمع هزینه؛ رزرو واقعی ندارد (به حساب سایت رزرو + پرداخت زنده نیاز دارد). |
+| `url-tools` | WIRED | urltools.js → shortenUrl/expandUrl/checkUrl | کوتاه کردن لینک با is.gd (اول) و TinyURL (جایگزین) — هر دو رایگان و بدون کلید؛ باز کردن لینک کوتاه تا مقصد واقعی (حداکثر ۱۰ ریدایرکت)؛ بررسی زنده‌بودن لینک با وضعیت و مقصد نهایی. لینک دارای توکن/رمز هرگز کوتاه نمی‌شود. اگر هر دو سرویس جواب ندهند صادقانه رد می‌کند. |
+| `v2ray-configs` | WIRED | vpn.js → parseShareLink/buildShareLink/editConfig/buildXrayConfig/buildSingBoxConfig/testConfigViaXray | لینک vmess/vless/trojan/ss را می‌خواند و می‌سازد (سازگار با v2rayNG)، کانفیگ را ویرایش می‌کند، JSON کامل Xray/sing-box می‌سازد و با Xray واقعی تست می‌کند؛ بدون Xray تست کامل صادقانه رد می‌شود. |
 | `vertical-video-blurred-bg` | WIRED | media.js → verticalVideo | ویدیوی عمودی با پس‌زمینه‌ی تار؛ به فایل ورودی نیاز دارد. |
-| `video-convert-trim-compress` | WIRED | media.js → trimVideo/compressVideo | برش/فشرده‌سازی با ffmpeg؛ به فایل ورودی نیاز دارد. |
-| `video-download-yt-dlp` | WIRED | media.js → downloadMedia | دانلود واقعی با yt-dlp؛ اگر yt-dlp نصب نباشد صادقانه رد می‌کند. |
-| `visual-video-news` | WIRED | live.js → searchNews | خبر متنی می‌آورد؛ ویدیوی خبری ندارد. |
+| `video-convert-trim-compress` | WIRED | transform.js → convertVideo/trimVideo/compressVideo | تبدیل/برش/فشرده‌سازی با ffmpeg؛ هر خروجی با ffprobe تایید می‌شود و اندازه/مدت واقعی‌اش گزارش می‌شود. به فایل ورودی نیاز دارد. |
+| `video-download-yt-dlp` | WIRED | downloads.js+formats.js → downloadAny/formats.downloadDrive/formats.downloadMega | دانلود واقعی از هر سایت/شبکه با yt-dlp (اسپاتیفای با spotdl، گالری با gallery-dl)؛ فایل روی دیسک با ffprobe تایید می‌شود. اگر ابزار نصب نباشد صادقانه رد می‌کند. لینک گوگل‌درایو با gdown و mega با megadl دانلود می‌شود. |
+| `voice-transcription` | WIRED | formats.js → transcribe (plain-text) | رونویسی ویس/فایل صوتی به متن ساده با faster-whisper روی باکس (مدل small پیش‌فرض، int8) — بدون ابر، بدون کلید. فایل SRT هم کنارش ساخته می‌شود. اگر faster-whisper نصب نباشد صادقانه رد می‌شود و هیچ متنی ساخته نمی‌شود. |
+| `visual-video-news` | WIRED | live.js → searchNewsBySkill | خبر با فیلتر «ویدیو» — جست‌وجو روی خبرهای ویدیویی متمرکز است؛ پخش ویدیو ندارد. |
+| `vpn-proxy` | WIRED | vpn.js → pingHost/tcpPing/httpTiming/dnsLookup/ipInfo/detectCdn/testProxy/buildProxyUrl/toolStatus | پینگ، TCP، زمان HTTP، DNS، اطلاعات IP و تشخیص CDN را واقعاً اندازه می‌گیرد؛ پروکسی HTTP/SOCKS5 را با curl تست می‌کند؛ روی ماشینی که سوکت خام ندارد پینگ صادقانه رد می‌شود و TCP جایگزین آن است. |
 | `watchlist` | WIRED | watchlist.js → add/list/remove/markWatched | فهرست تماشای واقعی در JSON؛ عنوان را خودت باید تایید کنی (ماژول عنوان نمی‌سازد). |
 | `watermark` | WIRED | media.js → watermarkVideo | واترمارک متنی روی ویدیو؛ به فایل ورودی نیاز دارد. |
-| `weather-analysis-forecast` | WIRED | live.js → getWeather | فقط هوای فعلی (Open-Meteo)؛ پیش‌بینی چندروزه ندارد. |
+| `weather-analysis-forecast` | WIRED | live.js → getWeather+getWeatherForecast | هوای فعلی + پیش‌بینی ۷ روزه (حداکثر/حداقل دما، احتمال بارش، وضعیت) از Open-Meteo. |
 | `weather-data` | WIRED | live.js → getWeather | هوای فعلی از Open-Meteo؛ ژئوکد فارسی گاهی شهر را پیدا نمی‌کند (نقص شناخته‌شده‌ی v3). |
-| `web-extraction-scraper` | WIRED | browse.js → openPage | خواندن واقعی صفحه با Playwright؛ بدون مرورگر صادقانه رد می‌کند. |
+| `web-extraction-scraper` | WIRED | social-watch.js → scrapePage | خواندن واقعی صفحه‌ی عمومی (عنوان/متن/لینک) با مرورگر؛ robots.txt اول چک می‌شود و صفحه‌ی مسدودشده صادقانه گزارش می‌شود، نه حدس زده. بدون مرورگر صادقانه رد می‌کند. |
 | `website-analysis` | WIRED | dev.js → verifySite | بررسی سینتکس + تست دود؛ تحلیل سئو/محتوا ندارد. |
-| `website-building` | WIRED | dev.js → buildSite | سایت تک‌فایل HTML می‌سازد؛ قالب آماده‌ی محدود دارد. |
-| `website-design` | WIRED | dev.js → buildSite | فقط قالب آماده‌ی landing/blog؛ سیستم دیزاین جداگانه ندارد. |
-| `website-editing-maintenance` | WIRED | dev.js → verifySite | فقط بررسی فایل موجود؛ ویرایش یعنی ساخت دوباره با buildSite. |
+| `website-building` | WIRED | build.js → buildSite | ساخت واقعی سایت — تک‌فایل HTML یا Vite (npm install + vite build واقعی + تست HTTP 200) + فایل تحویلی تاییدشده. |
+| `website-design` | WIRED | build.js → buildSite | ساخت واقعی سایت (landing/blog تک‌فایل یا Vite) — قالب آماده + تست + فایل تحویلی؛ سیستم دیزاین جداگانه ندارد. |
+| `website-editing-maintenance` | WIRED | build.js → patchFile/verifySite | ویرایش واقعی فایل (patch + بررسی سینتکس بعد از ویرایش؛ اگر خراب شد برمی‌گردد) یا بررسی فایل موجود. |
 | `website-extraction` | WIRED | browse.js → openPage | خواندن واقعی صفحه با Playwright؛ بدون مرورگر صادقانه رد می‌کند. |
-| `website-launch-hosting` | WIRED | dev.js → buildDevcontainer/buildGithubWorkflow | فقط آماده‌سازی (devcontainer + workflow)؛ دیپلوی واقعی انجام نمی‌دهد. |
-| `word-documents` | WIRED | docs.js → createDoc(docx) | ساخت واقعی docx با python-docx؛ فایل روی دیسک تایید می‌شود. |
-| `x-twitter` | WIRED | social.js → xProfile | توییت‌های اخیر و پروفایل از تایم‌لاین عمومی syndication (بدون کلید)؛ تعداد دنبال‌کننده از این مسیر خوانده نمی‌شود و همان‌جا گفته شده. |
-| `youtube` | WIRED | media.js → ytdlpInfo/downloadMedia | اطلاعات/دانلود با yt-dlp؛ اگر yt-dlp نصب نباشد صادقانه رد می‌کند. |
+| `website-launch-hosting` | WIRED | build.js → deployPages/deployGit | دیپلوی واقعی Cloudflare Pages (فقط با confirm + توکن خودت) یا git push (فقط با confirm)؛ بدون تایید فقط دستورهای آماده را می‌دهد. |
+| `word-documents` | WIRED | docs.js+formats.js → createDoc(docx)/formats.pdfToDocx/formats.docxHtml | ساخت واقعی docx با python-docx؛ فایل روی دیسک تایید می‌شود. تبدیل PDF به docx و docx به HTML با formats.js. |
+| `x-twitter` | WIRED | social.js+downloads.js → xProfile/downloadAny | توییت‌های اخیر و پروفایل از تایم‌لاین عمومی syndication (بدون کلید)؛ تعداد دنبال‌کننده از این مسیر خوانده نمی‌شود و همان‌جا گفته شده. دانلود ویدیو با yt-dlp؛ انتشار پست ندارد (به X API نیاز دارد). |
+| `youtube` | WIRED | downloads.js → searchVideo/downloadAny/ytdlpInfo | جست‌وجو/اطلاعات/دانلود با yt-dlp؛ اگر yt-dlp نصب نباشد صادقانه رد می‌کند. آپلود ندارد (به YouTube API نیاز دارد). |
 
 ## What MISSING means in practice
 
-All 139 skills are WIRED — none missing. A skill that needs a
+All 168 skills are WIRED — none missing. A skill that needs a
 key, token or login (Instagram, Spotify, Cloudflare, Supabase,
 Gmail, AudD, …) is wired through its real client and fails
 honestly naming the missing credential when it is not set;

@@ -22,6 +22,8 @@ const MOCK_VARS = [
   { name: 'GAME_SMOKE_MOCK', value: '1' },
   { name: 'DEMUCS_MOCK', value: '1' },
   { name: 'DEMUUCS_MOCK', value: '1' },
+  { name: 'SCORES_MOCK', value: 'slow' },
+  { name: 'SCORES_MOCK', value: 'fail' },
 ];
 
 const FLAG = 'MINI_HERMES_TEST_MOCKS';

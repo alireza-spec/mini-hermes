@@ -95,6 +95,7 @@ function stubFetch(url, opts = {}) {
     payload = body({ tracks: { items: [{ name: 'Test Track', artists: [{ name: 'Test Artist' }], album: { name: 'Test Album' }, external_urls: { spotify: 'https://open.spotify.com/track/1' }, preview_url: 'https://p.scdn.co/preview' }] }, artists: { items: [] }, albums: { items: [] } });
   } else if (u.includes('api.cloudflare.com')) {
     if (u.includes('/zones')) payload = body({ success: true, result: [{ id: 'zone1', name: 'example.com', status: 'active', plan: { name: 'Free' } }] });
+    else if (/\/workers\/scripts\/[^/]+\/settings$/.test(u)) payload = body({ success: true, result: { usage_model: 'standard' } });
     else if (/\/workers\/scripts\/[^/]+$/.test(u)) payload = body({ success: true, result: { id: 'worker-a', created_on: '2026-01-01', modified_on: '2026-01-02' } });
     else payload = body({ success: true, result: [{ id: 'worker-a', created_on: '2026-01-01', modified_on: '2026-01-02' }, { id: 'worker-b', created_on: '2026-01-01', modified_on: '2026-01-03' }] });
   } else if (u.includes('fake.supabase.co/rest/v1/notes')) {
@@ -150,27 +151,28 @@ const sharedScheduler = new schedule.Scheduler(() => {});
 const CTX = { fetchImpl: stubFetch, ai: stubAi, userId: 999006, chatId: -100, outDir: path.join(TMP, `mini-hermes-v6-out-${stamp}`), scheduler: sharedScheduler };
 fs.mkdirSync(CTX.outDir, { recursive: true });
 
-const EXPECTED_SCREENS = ['home', 'help', 'chat', 'live', 'browser', 'accounts', 'files', 'knowledge', 'gamedev', 'stream', 'system', 'factory', 'services', 'tools', 'memory', 'status', 'disk', 'limits', 'quota', 'model', 'addgroup', 'support', 'documents', 'audio', 'research', 'medical', 'cinema', 'sports', 'radio', 'music', 'games', 'dev'];
+const EXPECTED_SCREENS = ['home', 'help', 'chat', 'live', 'browser', 'accounts', 'files', 'knowledge', 'gamedev', 'stream', 'system', 'factory', 'services', 'tools', 'skills', 'memory', 'status', 'disk', 'limits', 'quota', 'model', 'addgroup', 'support', 'documents', 'audio', 'research', 'medical', 'cinema', 'sports', 'radio', 'music', 'games', 'dev', 'commands'];
 
 (async () => {
-  // --- 1. Totals: 139 / 139 / 0 ---------------------------------------------
+  // --- 1. Totals: total / wired / 0 (dynamic — the count grows as
+  // skills are added; the invariant is total == wired, missing 0) ---
   const list = skills.listSkills();
-  check('totals: 139 skills, 139 wired / 0 missing', list.total === 139 && list.wired === 139 && list.missing === 0,
+  check(`totals: ${list.total} skills, ${list.wired} wired / 0 missing`, list.total === list.wired && list.missing === 0,
     `total=${list.total} wired=${list.wired} missing=${list.missing}`);
   check('coverage: map in sync with skills/ files on disk',
     skills.verifyCoverageAgainstDisk().inSync, JSON.stringify(skills.verifyCoverageAgainstDisk()));
   const covMd = fs.readFileSync(path.join(__dirname, '..', 'SKILLS_COVERAGE.md'), 'utf8');
   const rows = (covMd.match(/^\| `[a-z0-9-]+` \| (WIRED|MISSING) \|/gm) || []).length;
-  check('coverage: SKILLS_COVERAGE.md has 139 WIRED rows, 0 MISSING',
-    rows === 139 && (covMd.match(/\| WIRED \|/g) || []).length === 139 && !/\| MISSING \|/.test(covMd) && /- WIRED: \*\*139\*\*/.test(covMd),
+  check(`coverage: SKILLS_COVERAGE.md has ${list.total} WIRED rows, 0 MISSING`,
+    rows === list.total && (covMd.match(/\| WIRED \|/g) || []).length === list.total && !/\| MISSING \|/.test(covMd) && new RegExp(`- WIRED: \\*\\*${list.total}\\*\\*`).test(covMd),
     `rows=${rows} wired-rows=${(covMd.match(/\| WIRED \|/g) || []).length}`);
   check('coverage: no skill is MISSING in listSkills()',
     list.skills.every((s) => s.status === 'wired' && s.module && s.fn), 'a skill lacks module/fn');
 
   // --- 2. bot-presentation ---------------------------------------------------
   const menu = await skills.runSkill('bot-presentation', { screen: 'home' }, CTX);
-  check('bot-presentation: home screen returns live menu with 139/139 coverage + buttons',
-    menu.ok === true && /139 از 139/.test(menu.text || '') && Array.isArray(menu.replyMarkup.inline_keyboard) && menu.replyMarkup.inline_keyboard.length >= 8,
+  check(`bot-presentation: home screen returns live menu with ${list.total}/${list.total} coverage + buttons`,
+    menu.ok === true && new RegExp(`${list.total} از ${list.total}`).test(menu.text || '') && Array.isArray(menu.replyMarkup.inline_keyboard) && menu.replyMarkup.inline_keyboard.length >= 8,
     JSON.stringify(menu).slice(0, 200));
   const menuList = await skills.runSkill('bot-presentation', { action: 'list' }, CTX);
   check('bot-presentation: screen list matches server.js panelScreen keys exactly',
@@ -430,7 +432,10 @@ const EXPECTED_SCREENS = ['home', 'help', 'chat', 'live', 'browser', 'accounts',
   check('subtitle-creation: an end-before-start segment is refused', subBadSeg.ok === false, JSON.stringify(subBadSeg).slice(0, 120));
   const subAudioOnly = await skills.runSkill('subtitle-creation', { file: clipPath }, CTX);
   check('subtitle-creation: audio-only honestly says Whisper is not installed',
-    subAudioOnly.ok === false && /Whisper/.test(subAudioOnly.error || ''), JSON.stringify(subAudioOnly).slice(0, 150));
+    // formats.js names the tool `faster-whisper` (lowercase package
+    // name) — case-insensitive match keeps the intent: the skill
+    // honestly reports the transcriber is missing.
+    subAudioOnly.ok === false && /whisper/i.test(subAudioOnly.error || ''), JSON.stringify(subAudioOnly).slice(0, 150));
 
   // --- 17. supabase -----------------------------------------------------------------
   const sbQ = await skills.runSkill('supabase', { action: 'query', table: 'notes', limit: 10 }, CTX);

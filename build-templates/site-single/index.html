@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #0f172a; color: #f1f5f9; text-align: center; }
+  header { padding: 80px 20px; }
+  h1 { font-size: 42px; margin: 0 0 12px; }
+  p { color: #94a3b8; font-size: 18px; }
+  a.btn { display: inline-block; background: #2563eb; color: #fff; padding: 12px 28px; border-radius: 8px; text-decoration: none; font-size: 18px; margin-top: 20px; }
+  section { padding: 40px 20px; background: #fff; color: #222; }
+</style>
+</head>
+<body>
+<header>
+<h1>{{TITLE}}</h1>
+<p>به سایت من خوش آمدید.</p>
+<a class="btn" href="#more">بیشتر بدانید</a>
+</header>
+<section id="more">
+<h2>درباره‌ی ما</h2>
+<p>اینجا توضیحات سایت می‌آید.</p>
+</section>
+<script>
+document.querySelector('.btn').addEventListener('click', function (e) {
+  e.preventDefault();
+  document.getElementById('more').scrollIntoView({ behavior: 'smooth' });
+});
+</script>
+</body>
+</html>

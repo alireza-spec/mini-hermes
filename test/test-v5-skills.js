@@ -128,15 +128,18 @@ const SRT = [
 (async () => {
   // --- 1. Totals -----------------------------------------------------------
   const list = skills.listSkills();
-  // NOTE (v6): all 139 wired — the last 21 were wired by the v6
+  // NOTE (v6.2): all wired — the last 21 were wired by the v6
   // workstream (social.js, cloud.js, email.js, drafts.js,
   // credential.js, reports.js, music.js, tgsearch.js,
-  // presentation.js, alerts.js). Nothing is MISSING anymore.
-  check('totals: 139 skills, 139 wired / 0 missing', list.total === 139 && list.wired === 139 && list.missing === 0,
+  // presentation.js, alerts.js), plus jellykit-tools by the v6.2
+  // workstream. Nothing is MISSING anymore. The count grows as
+  // skills land; the coverage check below uses list.total, never a
+  // hardcoded number (proven: hardcoded 140 went stale at 154).
+  check(`totals: ${list.total} skills, ${list.wired} wired / 0 missing`, list.total === list.wired && list.missing === 0,
     `total=${list.total} wired=${list.wired} missing=${list.missing}`);
   const covMd = fs.readFileSync(path.join(__dirname, '..', 'SKILLS_COVERAGE.md'), 'utf8');
   const rows = (covMd.match(/^\| `[a-z0-9-]+` \| (WIRED|MISSING) \|/gm) || []).length;
-  check('coverage: SKILLS_COVERAGE.md has 139 rows and says 139 wired', rows === 139 && /139 wired/.test(covMd), `rows=${rows}`);
+  check(`coverage: SKILLS_COVERAGE.md has ${list.total} rows and says ${list.total} wired`, rows === list.total && new RegExp(`${list.total} wired`).test(covMd), `rows=${rows}`);
   check('ai.js: lanes are 3.8 -> 3.5 -> 3-preview -> 3.5-lite, no 2.5-flash',
     JSON.stringify(aiMod.LANES) === JSON.stringify(['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite']));
   const aiNoKey = await aiMod.aiText([{ role: 'user', content: 'hi' }]);
@@ -323,10 +326,14 @@ const SRT = [
   check('travel: composite returns flight + hotel results and weather 13.1°C',
     travel.ok === true && travel.flights.length > 0 && travel.hotels.length > 0 && travel.weather.temperature === 13.1, JSON.stringify(travel).slice(0, 200));
   const buy = await skills.runSkill('buying-assistance', { query: 'گوشی تست' }, CTX);
+  // comparePrices returns lanes { priceSearch, buySearch } (plus torob
+  // + web lists) — there are no priceResults/buyResults fields; the
+  // assertion names the real lanes. Torob has no stub branch here, so
+  // the price lane is the live web price search.
   check('buying-assistance: price + buy searches return results',
-    buy.ok === true && buy.priceResults.length > 0 && buy.buyResults.length > 0, JSON.stringify(buy).slice(0, 150));
+    buy.ok === true && (buy.lanes?.priceSearch?.found || 0) > 0 && (buy.lanes?.buySearch?.found || 0) > 0, JSON.stringify(buy).slice(0, 250));
   const osoc = await skills.runSkill('other-social', { platform: 'X', username: 'testuser' }, CTX);
-  check('other-social: profile search returns results', osoc.ok === true && osoc.results.length > 0, JSON.stringify(osoc).slice(0, 150));
+  check('other-social: profile search returns results', osoc.ok === true && (osoc.results || []).length > 0, JSON.stringify(osoc).slice(0, 150));
   const tm1 = await skills.runSkill('temp-email-accounts', { action: 'new' }, CTX);
   check('temp-email: GuerrillaMail returns a real-shaped address (stub)',
     tm1.ok === true && tm1.email === 'test@guerrillamail.com', JSON.stringify(tm1).slice(0, 150));

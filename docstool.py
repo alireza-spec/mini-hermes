@@ -245,6 +245,84 @@ def main():
             err("search not supported for %s" % ext)
         out({"ok": True, "kind": "search", "path": fp, "query": q, "matches": len(hits), "hits": hits[:10]})
 
+    elif cmd == "extract":
+        # Full text extraction (for summarize + verify-after-edit):
+        # docx paragraphs (+ table cells), xlsx all sheets, pptx all
+        # shapes, pdf pages via pypdf, txt/md lines. Capped at 500 lines.
+        if len(sys.argv) < 3:
+            err("extract needs a file")
+        fp = sys.argv[2]
+        if not os.path.exists(fp):
+            err("file not found: %s" % fp)
+        ext = os.path.splitext(fp)[1].lower()
+        lines = []
+        if ext == ".docx":
+            from docx import Document
+            d = Document(fp)
+            lines = [p.text for p in d.paragraphs if p.text.strip()]
+            for t in d.tables:
+                for row in t.rows:
+                    for cell in row.cells:
+                        if cell.text.strip():
+                            lines.append(cell.text)
+        elif ext == ".xlsx":
+            from openpyxl import load_workbook
+            wb = load_workbook(fp, data_only=True)
+            for ws in wb.worksheets:
+                for row in ws.iter_rows(values_only=True):
+                    vals = [str(c) for c in row if c is not None and str(c).strip()]
+                    if vals:
+                        lines.append(" | ".join(vals))
+        elif ext == ".pptx":
+            from pptx import Presentation
+            prs = Presentation(fp)
+            for i, s in enumerate(prs.slides):
+                for sh in s.shapes:
+                    if sh.has_text_frame and sh.text.strip():
+                        lines.append("slide %d: %s" % (i + 1, sh.text))
+        elif ext == ".pdf":
+            from pypdf import PdfReader
+            r = PdfReader(fp)
+            for i, pg in enumerate(r.pages):
+                t = (pg.extract_text() or "").strip()
+                if t:
+                    lines.append("page %d: %s" % (i + 1, t))
+        elif ext in (".txt", ".md"):
+            with open(fp, encoding="utf-8", errors="ignore") as f:
+                lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+        else:
+            err("extract not supported for %s" % ext)
+        out({"ok": True, "kind": "extract", "path": fp, "lines": lines[:500], "count": len(lines)})
+
+    elif cmd == "compress":
+        # Re-zip an Office file (docx/xlsx/pptx are ZIPs) with
+        # deflate level 9 and drop nothing: the result must still open
+        # (the caller verifies with `info` afterwards). Reports real
+        # before/after bytes — a file that is already maximally
+        # compressed reports saved=0 honestly, never a fake saving.
+        # PDF is NOT compressed here: it needs Ghostscript/qpdf, which
+        # are not installed — that is refused plainly, not faked.
+        if len(sys.argv) < 4:
+            err("compress needs a file and an out path")
+        fp, outp = sys.argv[2], sys.argv[3]
+        if not os.path.exists(fp):
+            err("file not found: %s" % fp)
+        ext = os.path.splitext(fp)[1].lower()
+        if ext not in (".docx", ".xlsx", ".pptx"):
+            err("compress supports docx/xlsx/pptx only — PDF needs Ghostscript (not installed).")
+        import zipfile
+        before = os.path.getsize(fp)
+        tmp = outp + ".tmp-zip"
+        with zipfile.ZipFile(fp, "r") as zin:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+                for item in zin.infolist():
+                    zout.writestr(item, zin.read(item.filename))
+        os.replace(tmp, outp)
+        after = os.path.getsize(outp)
+        out({"ok": True, "kind": "compress", "path": outp, "from_bytes": before,
+             "to_bytes": after, "saved_bytes": before - after,
+             "ratio_pct": round(100.0 * (before - after) / before, 1) if before else 0})
+
     elif cmd == "convert":
         if len(sys.argv) < 4:
             err("convert needs a file and an out path")

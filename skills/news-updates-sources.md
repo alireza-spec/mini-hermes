@@ -2,7 +2,7 @@
 name: news-updates-sources
 description: Send news updates from the sources, short and fresh, as stories come in.
 source: rebuilt on this VM 2026-12-01 (Mini-Hermes skills completion); original text was box-only, batch AC verified 2026-11-25 on the Altare box — this is a rebuild, not the original text.
-status: queued-not-taught
+status: verified-draft
 ---
 
 # News Updates Sources

@@ -16,6 +16,99 @@ timed out from this VM, passes on retry).
 NOT pushed, NOT started — the user is told when it is pushed and
 decides himself whether to turn it on.
 
+## v6.2 — JellyKit tools (140/140 skills)
+
+User order 2026-12-01 23:23: wire JellyKit's tools into Mini-Hermes
+(jellykit.site — 617 free client-side tools, no sign-up, no upload).
+Local tests: `node test/v6.2-jellykit.js` **40/40 pass, 3 skipped**
+(the 3 skipped are the LIVE browser smoke tests — no browser on this
+VM; they must run in the codespace before the user tests).
+
+1. **New module `jellykit.js`** (1,069+ lines): a 35-tool catalog.
+   **Native first** (no browser round-trip): 17 text tools in pure Node
+   (base64, hash MD5/SHA-1/256/384/512 + HMAC, UUID v4/v7, JSON
+   format/minify, case, URL, HTML entities, word count, find-replace,
+   regex, password, CSV↔JSON, unit converter, JWT decoder,
+   YAML formatter via PyYAML) and 8 file tools with the box's own tools
+   (image convert/resize/compress via ffmpeg/ImageMagick; PDF
+   merge/split via pypdf, to-text via pdftotext, to-images via
+   pdftoppm, images-to-PDF via Pillow). **Browser** for the long tail
+   the bot lacks (PDF compress/rotate, QR, palette, colour extract,
+   text/markdown-to-PDF, image filters, favicon): the headless browser
+   opens the real JellyKit page, fills it, runs it, returns the real
+   result — and fails honestly when the page cannot be driven.
+   **Registry** `jellykit-registry.json` (445 tools from the site's own
+   registry + `pdf-rotate`, verified live HTTP 200): any registered id
+   can be attempted through the generic browser driver.
+2. **New skill `jellykit-tools`** (skills/jellykit-tools.md) — the 140th
+   skill. `skills.js` wires it (`runJellykitTool`); coverage is
+   **140 wired / 0 missing** at v6.2 time. The runSkill "not in the
+   list" error and the coverage generator now use the total
+   dynamically instead of a hardcoded ۱۳۹.
+3. **New command `/jellykit`** (list categories, or `/jellykit <tool>`
+   to run one) and **smart-mode routing** (`parseJellykitRequest`):
+   free text like «عکس رو به webp تبدیل کن», «هش sha256 این متن رو
+   بده», «۵ کیلومتر به متر چنده؟» reaches the right tool. Imperative
+   only — bare statements and complaints («هش کار نمی‌کنه») fall
+   through to the AI. File tools use the DM working file; in groups
+   they are DM/owner only.
+4. **NOT wired (honest)**: photo-editor, pdf-editor, pdf-studio,
+   markdown-editor (interactive multi-step editors), webcam-photo
+   (needs a camera), encrypt-file / decrypt-file (need a password via
+   the secure flow, never chat), pdf-sign (interactive placement).
+5. **Bugs found and fixed by the v6.2 tests**: `nativeYaml` dumped
+   JSON instead of YAML (now `yaml.dump`); `pdf-to-text` returned
+   ok:true with empty output on a text-less PDF (now an honest
+   failure); `runInBrowser` gated on browser availability even with
+   an injected session (test sessions now bypass the gate).
+6. **Patch script** `scripts/apply-jellykit-server-patch.js`
+   (idempotent, anchor-based): applies the three server.js inserts
+   (require, `/jellykit` case, smart-mode intercept) and can be
+   re-applied onto a newer server.js.
+
+## v6.3 — BUILD-PLATFORMS (bots / sites / apps / deploy / app analysis)
+
+User order 2026-12-01 23:51: install all the tools of the platforms
+for building bots, sites, apps — nothing it cannot build from zero
+to a hundred. Orchestrator `build.js`, installs
+`scripts/install-build-tools.sh`, docs `docs/build-platforms.md`.
+Local tests: `node test/build-platforms.js` **22/22 pass**,
+`node test/v4-skills.js` **35/35 pass** (168 wired / 0 missing).
+
+1. **Telegram bots** — Telegraf 4.16.3, node-telegram-bot-api 2.5.0,
+   python-telegram-bot 22.5, zero-dep: real templates in
+   `build-templates/`, `node --check` / `py_compile`, optional real
+   install, fake-token smoke run, verified `tar.gz` deliverable.
+2. **Websites** — single-file HTML (served + HTTP 200) and Vite
+   8.4.0 (real `npm install` + `vite build` + serve `dist`).
+3. **Apps** — Node + better-sqlite3 13.2.0 and Python stdlib +
+   sqlite3, each with a real smoke test (server up, note created +
+   listed). sqlite is the default local store.
+4. **Deploy** — real `git push` and Cloudflare Pages via wrangler
+   4.170.0, both confirm-gated, token never in a file.
+5. **App analysis** — web apps (fetch + JS bundles → endpoints,
+   live: 521 endpoints from en.wikipedia.org/wiki/Tehran) and APKs
+   (androguard + apktool + jadx; live: F-Droid.apk 12.7 MB via
+   androguard). Every claim backed by a real file on disk.
+6. **Approval gate** (user 2026-12-02 00:20): every install, deploy
+   and push proposes first (تایید/لغو) and runs only on his tap;
+   approval consumed once. Scaffolding and read-only analysis need
+   no approval.
+7. **Live activity + contextual buttons** (user 2026-12-02 00:12):
+   long tasks emit phases through `onProgress` (the presentation
+   layer renders the live status message — `build.js` builds no UI
+   of its own); results carry `actions` (rebuild / push / deploy /
+   re-analyse) — only real follow-ups, never a dead button.
+8. **Disk guard** (Altare lesson): every install measured first —
+   npm all five deps 385 MB total, python venv 182 MB, apktool jar
+   14.76 MB, jadx zip 71.3 MB; ~4.4 GB total of 32 GB, ~27.6 GB
+   free, floor 8 GB free enforced per install.
+9. **Honest limits**: the telegraf live smoke cannot run from this
+   VM (TLS to api.telegram.org is filtered here — the codespace is
+   where Telegram is reachable); live Pages deploy needs his token
+   + تایید; apktool/jadx need java (in the install script for the
+   codespace).
+
 ## v6 — what changed (and why)
 
 v5 phone test (2026-12-01 20:41–21:00) found: streaming still dead,
@@ -614,15 +707,20 @@ failure instead of presenting stale numbers as current.
   codespace and far over the disk budget. Two install attempts
   from this VM pulled CUDA wheels (first run: out of disk; retry:
   killed after 1.4 GB of downloads).
-- The correct install is **CPU-only torch**: `torch==2.5.1+cpu` +
-  `torchaudio==2.5.1+cpu` from `https://download.pytorch.org/whl/cpu`
+- The correct install is **CPU-only torch**: `torch==2.6.0+cpu` +
+  `torchaudio==2.6.0+cpu` from `https://download.pytorch.org/whl/cpu`
   (~175 MB torch), then `pip install demucs` with the CPU index
   first so it reuses CPU torch instead of pulling the GPU build.
-  **Probe verdict (2026-12-01):** `torchaudio==2.5.1+cpu` DOES exist
-  on the CPU index (verified by direct fetch) — the second probe
-  attempt failed with `TORCH_EXIT:1` only because the VM's egress
-  proxy kept breaking pip's index fetch (ReadTimeoutError retries),
-  not because the package is absent. A third attempt (CPU torch +
+  **Pin fix (2026-12-01):** `torch/torchaudio==2.5.1+cpu` no longer
+  exists on the CPU index (only 2.6.0+cpu and newer) — the pin was
+  updated to 2.6.0+cpu in `.devcontainer/setup-media-tools.sh`.
+  **Probe verdict (2026-12-01, superseded by the pin fix above):**
+  `torchaudio==2.5.1+cpu` existed on the CPU index when first probed
+  (verified by direct fetch) — the second probe attempt failed with
+  `TORCH_EXIT:1` only because the VM's egress proxy kept breaking
+  pip's index fetch (ReadTimeoutError retries), not because the
+  package was absent then. The 2.5.1 builds have since been removed
+  from the index, hence the 2.6.0+cpu pin. A third attempt (CPU torch +
   torchaudio, then demucs with the CPU index first) was still
   running when v3 was pushed. **Demucs is NOT verified working
   yet** — `audio.isolateVocals` refuses plainly when Demucs is
@@ -1253,7 +1351,7 @@ node --check test/local-test.js
 - `apitap.js` — ApiTap discover / replay (skill 131).
 - `work.js` — anti-fake: work receipts + file verification.
   v5: `flagUnverifiedClaims` for free-text AI answers.
-- `skills.js` — v6 skill dispatcher (139 wired / 0 missing).
+- `skills.js` — v6.2 skill dispatcher (140 wired / 0 missing).
 - `ai.js` — v5 standalone AI text helper for skills (env keys,
   same model lanes, 45 s timeout).
 - `telegram.js` — v5 standalone Bot API client for skills.

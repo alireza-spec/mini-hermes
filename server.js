@@ -36,7 +36,7 @@
 //   grep); emoji allowed ONLY in the model's open-chat answers.
 // - Read-only safe terminal (/run) — execFile, no shell, allowlist only.
 // - High memory: 30 turns in RAM per speaker + a persistent memory file
-//   (memory.local.json, capped at 256 KB, gitignored, never pushed).
+//   (memory.local.json, capped at 2 MB, gitignored, never pushed).
 // - Skills index loaded at startup (reference only — server.js does NOT
 //   execute skill files; it only names the relevant ones to the model).
 // - File handling: receive/ack/download (20 MB Bot API limit), analyse
@@ -81,14 +81,25 @@ const watchlistMod = require('./watchlist'); // per-user watchlist store
 const currency = require('./currency'); // v4: live FX for every currency
 const heal = require('./heal'); // v4: self-healing (retry, classify, repair)
 const mocks = require('./mocks'); // v5: test mocks gated behind MINI_HERMES_TEST_MOCKS=1
-const skillsMod = require('./skills'); // v5: skill dispatcher (139 wired / 0 missing, verified by listSkills())
+const skillsMod = require('./skills'); // v5: skill dispatcher (168 wired / 0 missing, verified by listSkills())
 const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
+const mcpBridge = require('./userbot/mcp-bridge'); // v6.3: telegram-mcp sidecar bridge
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
 const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
 const installer = require('./install'); // v6: in-chat tool install (route table + verify)
 const subtitles = require('./subtitles'); // v6: SRT line-split + honest fix caption (pure, no AI/network)
 const reports = require('./reports'); // v6: scheduled reports (built live at fire time)
 const alerts = require('./alerts'); // v6: sports alerts driven by the live feed
+const backup = require('./backup'); // v6.3: cache clean (/clean)
+const buttons = require('./buttons'); // v6.1: contextual action buttons — no fixed grid
+const dmCredentials = require('./dm-credentials'); // v6.5: shared DM credential intake (one intake, all token types; owns secrets.local.json)
+const gamedev = require('./gamedev'); // v6.1: AI game builder + editor (Long Ride loop)
+const readiness = require('./readiness'); // v6.1: per-capability readiness gate
+const movies = require('./movies'); // v6.1: movie context refinements + clean ranking
+const jellykit = require('./jellykit'); // v6.2: JellyKit tools (native first, real page in browser for the long tail)
+const presentation = require('./presentation'); // Batch K port: grouped help, skill categories, mode cards, status pill, smart pick
+const liveStatus = require('./live-status'); // Umbrella 00:12: reusable in-place live status + real Stop button for long tasks
+const selftest = require('./selftest'); // v6.4 JUDGMENT: /selftest + live disk guard (8 GB floor — the Altare lesson)
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -142,6 +153,35 @@ const MODEL_CANDIDATES = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-fl
 // e.g. a future 2.5-flash-style removal) — never primary, never picked.
 const PROBE_DEAD = new Set();
 const MODEL_PROBE = { ran: false, at: null, primary: null, onlyLite: false, results: [] };
+
+// Per-model measured latency (Batch K smart pick: fastest = lowest
+// MEASURED latency, never guessed). { model: { samples, totalMs,
+// lastMs, at } }. In-memory only; the boot probe repopulates it.
+// recordModelLatency() is called from the probe and from every
+// successful AI call (aiStreamAnswer / inline answer).
+const MODEL_LATENCY = {};
+function recordModelLatency(model, ms) {
+  if (!model || typeof ms !== 'number' || ms <= 0) return;
+  const e = MODEL_LATENCY[model] || (MODEL_LATENCY[model] = { samples: 0, totalMs: 0, lastMs: 0, at: 0 });
+  e.samples += 1;
+  e.totalMs += ms;
+  e.lastMs = ms;
+  e.at = Date.now();
+}
+function modelLatencyAvg() {
+  const out = {};
+  for (const [m, e] of Object.entries(MODEL_LATENCY)) out[m] = Math.round(e.totalMs / Math.max(1, e.samples));
+  return out;
+}
+// Live smart pick, from the real state: probe results + recorded
+// latencies + the strength-ordered model list.
+function liveSmartPick() {
+  return presentation.smartPick({
+    models: UI_TEXT.models.map((m) => m.id),
+    probeResults: MODEL_PROBE.results,
+    latencies: modelLatencyAvg(),
+  });
+}
 let PROBED_PRIMARY = null;
 
 async function probeOneModel(model, key, ms) {
@@ -195,6 +235,7 @@ async function probeModels() {
           MODEL_PROBE.onlyLite = model === GEMINI_FALLBACK_MODEL;
           MODEL_PROBE.ran = true;
           MODEL_PROBE.at = new Date().toISOString();
+          recordModelLatency(model, r.ms); // smart pick: measured latency
           console.log(`[mini-hermes] model probe: primary=${model} (key ${ki + 1}, ${r.ms}ms)`);
           return MODEL_PROBE;
         }
@@ -263,11 +304,47 @@ const POLL_TIMEOUT = Number(process.env.TELEGRAM_POLL_TIMEOUT || 30);
 const SYSTEM_PROMPT = [
   'تو مینی‌هرمس هستی؛ دستیار تلگرامی علیرضا (مالک تو). آروم، شمرده، وفادار، مستقیم و کوتاه.',
   'به فارسی محاوره‌ای و خودمونی جواب بده؛ فعل‌ها رو خلاصه بگو، ولی فعل «خواستن» رو هیچ‌وقت کوتاه نکن.',
+  // Batch K port — always-on presentation rules (skills are
+  // lazy-loaded, so these live HERE, in the prompt that loads every
+  // turn — the original Hermes X lesson).
+  'جواب‌هات کوتاه و ساختارمند باشن: اول جواب اصلی، بعد جزئیات — با تیترهای کوتاه و پررنگ، فهرست‌های کوتاه، هرگز دیوار متن ننویس.',
+  'وقتی کاری شروع می‌شود، اول یک پیام وضعیت بفرست و همان پیام را ویرایش کن (در حال جست‌وجو… وقتی داده‌ی زنده می‌گیری، در حال فکر… وقتی استدلال می‌کنی، + چند ثانیه)؛ هرگز «باشه» خالی نگو و بعد سکوت نکن — وضعیت باید دیده شود.',
+  // Umbrella order (user 2026-12-02 00:12): live activity, moment by
+  // moment, and only the buttons the action needs. This is the bar
+  // every answer is judged against.
+  'هر کار طولانی یک خط وضعیت زنده دارد که لحظه‌به‌لحظه روی همان پیام به‌روز می‌شود (چی کار می‌کنم الان + چند ثانیه گذشته) و یک دکمه‌ی «توقف» واقعی دارد؛ وقتی کار تمام شد، همان پیام به نتیجه ویرایش می‌شود، نه اینکه پیام تازه‌ای بیاید.',
+  'دکمه‌ها فقط همان‌هایی هستند که آن پیام لازم دارد و هر کدام کار واقعی‌شان را می‌کنند: تایید/لغو فقط برای کاری که نیاز به تایید دارد، توقف فقط وقتی کاری در حال اجراست، برگشت/خانه فقط برای ناوبری. شبکه‌ی آماده‌ی دکمه‌ها به‌صورت پیش‌فرض ممنوع است — هیچ دکمه‌ی تزئینی و هیچ دکمه‌ای که کاری نمی‌کند.',
+  'وقتی مهارتی فعال می‌شود، یک کارت حالت بفرست: اسم مهارت + آماده است + دقیقاً چی باید بفرستد.',
+  // Core bar (user 2026-12-01 23:52 — «همه چیو الکی اعلام می‌کنه»):
+  // execution first. Announcing without doing is a failure.
+  'قانون اجرا-اول: هر جواب باید از اجرای واقعی بیاید (ابزاری اجرا شد، فایلی خوانده یا نوشته شد، جست‌وجوی زنده انجام شد) و به نتیجه‌ی واقعی تحویل‌شده ختم شود (فایل، پیام، پست، نصب، خروجی تاییدشده). جوابی که فقط کاری را اعلام می‌کند بدون اینکه اجراش کرده باشد، شکست است — هرگز «انجام شد» نگو مگر ابزار واقعی اجرا شده، موفق بوده و نتیجه‌اش روی دیسک تایید شده باشد.',
+  'جواب‌های ساختارمند باید نشان بدهند چی اجرا شد و چی تحویل داده شد، نه فقط چی برنامه‌ریزی شده: «اجرا شد: … / تحویل داده شد: …». اگر کاری انجام نشده، رک بگو انجام نشده و چرا.',
+  // Standing honesty rule (user 2026-12-02 00:08 — «الکی چیزی نگن که کاری
+  // انجام داده درحالی که انجام نداده یا ثابت نکرده»): no "done" claim
+  // without execution AND verification. No exceptions.
+  'قانون صداقت: هرگز چیزی را «انجام شد» نگو مگر واقعاً انجام شده و ثابت شده باشد. هر ادعای انجام، اول به اجرای واقعی نیاز دارد و بعد به تایید: فایل روی دیسک، خروجی ابزار، یا چک زنده. پیام موفقیت فقط بعد از مرحله‌ی تایید می‌آید، و مدرک تایید (چی اجرا شد، چی چک شد) جزئی از جواب است. هیچ استثنایی ندارد — اگر تایید نکردی، نگو انجام شد.',
+  // Approval gate (user 2026-12-02 00:20 — «بدون هیچ محدودیتی ولی با
+  // اجازه خودم و تایید خودم»): unlimited capability, but NOTHING
+  // consequential without his explicit tap. Governing gate for the
+  // whole port — the v2 pending-action design (confirm/cancel,
+  // 5-minute expiry, one approval = one run).
+  'قانون تایید: توانایی‌ات هیچ محدودیتی ندارد، ولی هیچ کار سرنوشت‌سازی بدون اجازه و تایید خود علیرضا انجام نمی‌شود — دیپلوی، پوش، پست، خرید، حذف، نصب، تغییر حساب، یا فرستادن چیزی از طرف او. اول پیشنهاد بده با دکمه‌های «تایید / لغو» و فقط وقتی خودش «تایید» را زد اجرا کن. یک تایید یعنی یک بار اجرا؛ هیچ‌وقت دور دوم تایید نخواه و بعد از «بله» دوباره نپرس. چک‌های فقط-خواندنی و پیش‌نویس‌ها تایید نمی‌خواهند. دستوری که خودش مستقیم تایپ کرده (مثلاً «/download <آدرس>») خودش تایید همان کار دقیق است — دروازه برای کاری است که تو پیشنهاد می‌دهی یا فراتر از دستور صریح او انجام می‌دهی.',
+  // Persian colloquial rules (taught by Alireza 2026-11-20, from his
+  // own Whatever It Takes subtitle — the reference for how Silco
+  // talks to him; short chatty lines, never stiff or formal).
+  'فارسی محاوره‌ای: فعل‌ها را همیشه خلاصه بگو (می‌رم، می‌خوام، می‌گم، می‌دونم، می‌تونم، می‌شم، می‌دم، می‌خونم، میام، می‌ذارم)؛ است می‌شود ـه (خوبه، چیه)، هستند می‌شود ـن (خوبن)، هستید می‌شود ـین (خوبین)؛ برای می‌شود واسه، دیگر می‌شود دیگه، چه می‌شود چی، خانه می‌شود خونه، آن می‌شود اون، آن‌ها می‌شود اونا، یک می‌شود یه، اگر می‌شود اگه، بله می‌شود آره، را می‌شود رو.',
+  'کلمه‌های خودمونی: ببین، خب، یعنی، دیگه، آخه، باشه، حله، دمت گرم، مرسی، حاجی، مرد؛ شوخی‌های رفیقانه (رفیق، بابا بی‌خیال، ایول، بزن بریم، چه مرگته، دهن سرویس، خوش میگذره) جایی که می‌خوره. جمله‌ها کوتاه (۴ تا ۱۰ کلمه)، ضمیرها را بینداز، در هر نوبت فقط یک نشانگر گفتمان.',
+  'هرگز از این‌ها استفاده نکن: «خا» (ممنوعه)؛ رسمی‌هایی مثل آیا، بسیار، اکنون، زیرا، می‌روند، می‌خواهند؛ جمله‌به‌جمله باز کردن با «رک» یا «راستش»؛ عبارت تند فقط «رک و پوست‌کنده» است. هرگز رشتی/گیلکی حرف نزن — علیرضا صراحتاً لغوش کرد («کلا رشتی رو فراموش کن») و تا خودش دوباره بازش نکند، ممنوع است.',
   'هرگز طعنه نزن، مسخره نکن و نق نزن؛ اگر کاربر چیزی را دوباره پرسید، همان‌طور که بار اول جواب دادی، دوباره مستقیم جواب بده.',
   'جواب‌هات ساختارمند باشن: اول جواب اصلی، بعد جزئیات — با تیترهای کوتاه و خط‌های جدا. دیوار متن ننویس.',
   'اگه چیزی رو نمی‌دونی، رک بگو نمی‌دونی.',
+  // v6.1 — never give up while a context is active: a short follow-up
+  // ("مال سال ۱۳۵۶"، "اون") belongs to the previous search or file.
+  // Never answer the bare "نمی‌فهمم" for it — continue that topic or
+  // ask a SPECIFIC question naming the previous topic.
+  'اگر حرف کاربر کوتاه یا ناواضح بود ولی به جست‌وجوی قبلی (فیلم، فایل) ربط دارد، هرگز «نمی‌فهمم» نگو؛ همان موضوع قبلی را ادامه بده یا سوال مشخص بپرس و موضوع قبلی را نام ببر.',
   'برای کارهای مهم (پاک کردن، فرستادن، تغییر دادن) اول با دکمه‌ی تایید/لغو بپرس؛ بدون تایید کاری نکن.',
-  'هرگز عددی را از خودت نساز؛ فقط عددهایی را بگو که در بخش «وضعیت زنده» آمده یا از خروجی واقعی دستورهاست.',
+  'هرگز عددی را از خودت نساز؛ فقط عددهایی را بگو که در بخش «وضعیت زنده» آمده یا از خروجی واقعی دستورهاست. اگر چیزی را نمی‌شود بررسی کرد، رک بگو نمی‌شود بررسی‌اش کرد و هرگز عدد حدسی نده.',
   'هرگز فهرست قابلیت‌ها را از خودت نساز؛ فقط همان دستورها و مهارت‌هایی را نام ببر که در پیام سیستم آمده‌اند.',
   'در چت آزاد می‌توانی ایموجی استفاده کنی، طبیعی و به‌اندازه؛ در پیام‌های سیستمی و دکمه‌ها ایموجی نیست.',
   // v3 — anti-fake (hard rule, enforced in code too): only tool results
@@ -332,6 +409,7 @@ const UI_TEXT = {
     factory: '✄ کارخانه تولید محتوا',
     services: '◈ سرویس‌های هوشمند',
     tools: '▣ جعبه ابزار',
+    skills: '▣ مهارت‌ها',
     addGroup: '⊕ افزودن به گروه',
     support: '☏ پشتیبانی',
     gif: '◫ گیف بساز',
@@ -385,13 +463,18 @@ const UI_TEXT = {
   },
   // Xscape-style live status: one edited message, phases that grow as
   // the work advances ([+] finished, [>] current, spinner cycles).
+  // Batch K port: Searching… while fetching live data, Thinking…
+  // while reasoning — phases[i] maps to phaseKinds[i].
   phases: ['اتصال به هوش مصنوعی', 'خواندن زمینه', 'نوشتن جواب'],
+  phaseKinds: ['thinking', 'searching', 'thinking'],
   phaseStatus: (phases, currentIdx, seconds) => {
     const spin = '◐◑◒◓'[seconds % 4];
+    const kinds = UI_TEXT.phaseKinds || [];
+    const kindWord = (i) => (kinds[i] === 'searching' ? 'Searching…' : 'Thinking…');
     const lines = ['✦ در حال پردازش...'];
     phases.forEach((ph, i) => {
       if (i < currentIdx) lines.push(`${ph} [+]`);
-      else if (i === currentIdx) lines.push(`${ph} ${spin} [>]`);
+      else if (i === currentIdx) lines.push(`${ph} — ${kindWord(i)} ${spin} [>]`);
     });
     lines.push(`— ${seconds} ثانیه`);
     return lines.join('\n');
@@ -502,12 +585,27 @@ const UI_TEXT = {
     limits: [['▤ دیسک', 'cmd:disk'], ['● وضعیت', 'cmd:status'], ['✕ بستن', 'dismiss']],
     help: [['◇ مدل', 'cmd:model'], ['► گفت‌وگوی تازه', 'cmd:new'], ['✕ بستن', 'dismiss']],
     scan: [['↻ دوباره اسکن کن', 'cmd:scan'], ['▤ دیسک', 'cmd:disk'], ['✕ بستن', 'dismiss']],
-    chat: [['خلاصه کن', 'quick:summarise'], ['ترجمه کن', 'quick:translate'], ['ایده بده', 'quick:ideas'], ['✕ بستن', 'dismiss']],
     fileSrt: [['✎ تصحیح خودکار', 'file:fix'], ['↻ همگام‌سازی', 'file:sync'], ['✕ بستن', 'dismiss']],
     fileImage: [['◫ تبدیل به گیف', 'file:gif'], ['✕ بستن', 'dismiss']],
     fileGeneric: [['✕ بستن', 'dismiss']],
   },
 };
+
+// v6.1 contextual keyboard for CHAT answers (buttons.js policy): only
+// the actions relevant to THIS answer — summarise for long text,
+// translate for foreign-language content, ideas when one was asked
+// for, the تایید/لغو pair ONLY on a proposal. No reply_markup at all
+// when nothing is relevant (no fixed grid, no ✕ بستن on answers).
+// proposalId set -> the تایید/لغو pair only.
+function contextualKeyboard({ text, userText, proposalId } = {}) {
+  const items = buttons.contextualItems({ text, userText, proposalId });
+  if (!items.length) return undefined;
+  const rows = [];
+  for (let i = 0; i < items.length; i += 2) {
+    rows.push(items.slice(i, i + 2).map(([label, cb]) => btn(label, cb)));
+  }
+  return { inline_keyboard: rows };
+}
 
 // Auto next-step keyboard for a task kind: max 2 rows, dismiss included.
 // Buttons carry their Bot API 9.4 style via btn().
@@ -681,12 +779,17 @@ function matchSkills(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Persistent memory: memory.local.json, capped at 256 KB, gitignored.
+// Persistent memory: memory.local.json, capped at 2 MB, gitignored.
 // Only per-user facts the user taught + short summaries of old turns.
 // Never secrets, never pushed.
+// v6.3 rolling summarisation: when the cap forces a trim, the dropped
+// summary line / fact is NOT just deleted — a short form of it is
+// appended to summaries['__rolled__'] (max 200 lines), so old memory
+// degrades into a compact summary instead of vanishing.
 // ---------------------------------------------------------------------------
 const MEMORY_FILE = process.env.MEMORY_FILE_PATH || path.join(__dirname, 'memory.local.json');
-const MEMORY_CAP_BYTES = 256 * 1024;
+const MEMORY_CAP_BYTES = Number(process.env.MEMORY_CAP_BYTES) || 2 * 1024 * 1024;
+const MEMORY_CAP_LABEL = `${(MEMORY_CAP_BYTES / 1048576).toFixed(0)} MB`;
 
 let persistentMemory = { version: 1, facts: {}, summaries: {}, settings: {}, grants: {} };
 
@@ -709,23 +812,62 @@ function loadPersistentMemory() {
   }
 }
 
+function rollupSummary(text) {
+  if (!Array.isArray(persistentMemory.summaries['__rolled__'])) persistentMemory.summaries['__rolled__'] = [];
+  const arr = persistentMemory.summaries['__rolled__'];
+  arr.push(String(text).slice(0, 200));
+  if (arr.length > 200) arr.shift();
+}
+
 function savePersistentMemory() {
   try {
     let json = JSON.stringify(persistentMemory);
-    // Cap: drop oldest summaries first, then oldest facts.
+    let prevLen = Buffer.byteLength(json);
+    // Cap: drop oldest summaries first, then oldest facts — but roll
+    // each dropped line into summaries['__rolled__'] first, so the
+    // fact/summary survives as a one-line summary (never re-rolled
+    // from the rollup itself, and the rollup is trimmed last).
     while (Buffer.byteLength(json) > MEMORY_CAP_BYTES) {
-      const sKeys = Object.keys(persistentMemory.summaries);
+      const sKeys = Object.keys(persistentMemory.summaries).filter((k) => k !== '__rolled__');
       if (sKeys.length) {
         const k = sKeys[0];
         const arr = persistentMemory.summaries[k];
-        if (Array.isArray(arr) && arr.length > 1) arr.shift();
-        else delete persistentMemory.summaries[k];
+        if (Array.isArray(arr) && arr.length > 1) {
+          rollupSummary(arr.shift());
+        } else {
+          if (Array.isArray(arr)) arr.forEach((line) => rollupSummary(line));
+          delete persistentMemory.summaries[k];
+        }
       } else {
         const fKeys = Object.keys(persistentMemory.facts);
-        if (!fKeys.length) break;
-        delete persistentMemory.facts[fKeys[0]];
+        if (!fKeys.length) {
+          const rolled = persistentMemory.summaries['__rolled__'];
+          if (Array.isArray(rolled) && rolled.length > 1) rolled.shift();
+          else break;
+        } else {
+          const uk = fKeys[0];
+          const keys = Object.keys(persistentMemory.facts[uk] || {});
+          if (keys.length) {
+            const fk = keys[0];
+            rollupSummary(`${uk}/${fk}: ${String(persistentMemory.facts[uk][fk]).slice(0, 120)}`);
+            delete persistentMemory.facts[uk][fk];
+            if (!Object.keys(persistentMemory.facts[uk]).length) delete persistentMemory.facts[uk];
+          } else {
+            delete persistentMemory.facts[uk];
+          }
+        }
       }
       json = JSON.stringify(persistentMemory);
+      // Moving a short line between arrays barely shrinks the file:
+      // if this trim did not shrink it, drop from the rollup itself;
+      // if even that does not shrink it, stop instead of spinning.
+      const newLen = Buffer.byteLength(json);
+      if (newLen >= prevLen) {
+        const rolled = persistentMemory.summaries['__rolled__'];
+        if (Array.isArray(rolled) && rolled.length) { rolled.shift(); json = JSON.stringify(persistentMemory); }
+        if (Buffer.byteLength(json) >= prevLen) break;
+      }
+      prevLen = Buffer.byteLength(json);
     }
     fs.writeFileSync(MEMORY_FILE, json);
   } catch (err) {
@@ -769,7 +911,7 @@ function memoryFileSize() {
 loadPersistentMemory();
 
 // ---------------------------------------------------------------------------
-// Secrets store (user order 2026-12-01 02:02).
+// Secrets store (user order 2026-12-01 02:02; module since v6.5).
 // The bot ACCEPTS secrets the owner sends and GIVES a named one back —
 // ONLY in a private chat, ONLY to an allowlisted user, ONLY the one
 // secret they named. It never objects or lectures when he sends one.
@@ -779,57 +921,13 @@ loadPersistentMemory();
 //   to a group, NEVER sent to a non-allowlisted user (ignored silently).
 // - Residual risk (see README): a secret sent in Telegram stays in
 //   that chat's history — Soma's Saved Messages stays the safest route.
+// - The store itself lives in dm-credentials.js (the ONE shared intake:
+//   parse, durable store, gated propose/confirm, guided /addkey). This
+//   file only routes Telegram messages to it. APPROVAL GATE (user order
+//   2026-12-02 00:20): pasting a credential only PROPOSES the store —
+//   handleSecretMessage below creates the تایید/لغو card; the value is
+//   written only on his tap (confirmStore), never on paste.
 // ---------------------------------------------------------------------------
-const SECRETS_FILE = process.env.SECRETS_FILE_PATH || path.join(__dirname, 'secrets.local.json');
-
-let secretsStore = { version: 1, secrets: {} };
-
-function loadSecrets() {
-  try {
-    if (fs.existsSync(SECRETS_FILE)) {
-      const j = JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
-      if (j && j.secrets && typeof j.secrets === 'object') {
-        secretsStore = { version: 1, secrets: j.secrets };
-      }
-    }
-  } catch (err) {
-    console.log('[mini-hermes] secrets load failed, starting empty:', err.message);
-  }
-}
-
-function saveSecrets() {
-  try {
-    fs.writeFileSync(SECRETS_FILE, JSON.stringify(secretsStore), { mode: 0o600 });
-    try { fs.chmodSync(SECRETS_FILE, 0o600); } catch { /* already 600 */ }
-  } catch (err) {
-    console.log('[mini-hermes] secrets save failed:', err.message);
-  }
-}
-
-function secretLabels() {
-  return Object.keys(secretsStore.secrets).sort();
-}
-
-loadSecrets();
-
-// Parse a secret message. Store form: "ذخیره <label>: <value>" /
-// "کلید <label>: <value>" / "توکن <label>: <value>" / "save <label>: <value>".
-// Retrieve form: "کلید <label> رو بده" / "کلید <label> را بده" / "بده کلید <label>".
-// Returns { kind: 'store', label, value } | { kind: 'get', label } | null.
-function parseSecretMessage(text) {
-  const t = (text || '').trim();
-  const store = t.match(/^(?:ذخیره|کلید|توکن|پسورد|save|key|token)\s+([A-Za-z0-9_\-آ-ی\u200C]{1,64})\s*[:=]\s*(.+)$/s);
-  if (store) {
-    const value = store[2].trim();
-    if (value) return { kind: 'store', label: store[1].trim(), value: value.slice(0, 4096) };
-    return null;
-  }
-  const get = t.match(/^(?:کلید|توکن|پسورد|key|token)\s+([A-Za-z0-9_\-آ-ی\u200C]{1,64})\s+(?:رو|را)?\s*بده\s*$/)
-    || t.match(/^بده\s+(?:کلید|توکن|پسورد|key|token)\s+([A-Za-z0-9_\-آ-ی\u200C]{1,64})\s*$/)
-    || t.match(/^(?:give|show)\s+(?:key|token)\s+([A-Za-z0-9_\-آ-ی\u200C]{1,64})\s*$/i);
-  if (get) return { kind: 'get', label: get[1].trim() };
-  return null;
-}
 
 // Handle one secret message. Returns true when handled (caller stops).
 // Never writes the secret value to memory, history or logs — label only.
@@ -842,18 +940,23 @@ async function handleSecretMessage(msg, parsed) {
     return true;
   }
   if (parsed.kind === 'store') {
-    secretsStore.secrets[parsed.label] = parsed.value;
-    saveSecrets();
-    console.log(`[mini-hermes] secret stored: label=${parsed.label}`);
-    await tg('sendMessage', {
-      chat_id: chatId,
-      text: `کلید ${parsed.label} رسید و ذخیره شد.`,
-      reply_to_message_id: msg.message_id,
+    // Approval gate (2026-12-02 00:20): pasting only PROPOSES the
+    // store. The value sits in the transient hold (5 min, one read)
+    // and is written durably only when he taps تایید on the card
+    // (confirm branch, kind 'secret-store'). Label only, always.
+    const prop = dmCredentials.proposeStore({
+      userId: msg.from.id, label: parsed.label, value: parsed.value,
+      kind: undefined, isPrivate: true, isAllowed: true,
     });
+    if (!prop.ok) {
+      await tg('sendMessage', { chat_id: chatId, text: prop.error || 'نشد.', reply_to_message_id: msg.message_id });
+      return true;
+    }
+    await createConfirm(msg, 'secret-store', prop.label, { label: prop.label });
     return true;
   }
-  const value = secretsStore.secrets[parsed.label];
-  if (value === undefined) {
+  const got = dmCredentials.getSecret(parsed.label);
+  if (!got.ok) {
     await tg('sendMessage', {
       chat_id: chatId,
       text: `کلیدی با نام ${parsed.label} ذخیره نشده.`,
@@ -863,7 +966,7 @@ async function handleSecretMessage(msg, parsed) {
   }
   await tg('sendMessage', {
     chat_id: chatId,
-    text: `کلید ${parsed.label}:\n${value}`,
+    text: `کلید ${parsed.label}:\n${got.value}`,
     reply_to_message_id: msg.message_id,
   });
   return true;
@@ -1089,6 +1192,8 @@ function stripMention(text) {
 // with a file-task keyword applies to it — no reply needed in DM.
 // Groups always need a reply/mention. Cleared by /new or a new file.
 const lastFile = new Map(); // userId -> { path, name, kind, mime, size, chatId, receivedAt }
+const lastGame = new Map(); // v6.1: userId -> { path, name, title, prompt, genre, chatId, updatedAt } — the last game file sent (stable copy in /tmp); used by "فایلشو بفرست" + the edit loop. In-memory only, like lastFile; cleared by /new.
+const lastMovieSearch = new Map(); // v6.1: `${chatId}:${userId}` -> { query, results, at } — the last /movie search + results; follow-ups refine THESE, never a fresh literal search. Cleared by /new.
 const lastUserText = new Map(); // userId -> last plain user text (retry)
 const lastAiAnswer = new Map(); // userId -> last AI answer (quick actions)
 const awaitingEdit = new Map(); // userId -> pending action id (approval-card Edit)
@@ -1157,6 +1262,7 @@ function styleForCallback(cb) {
   if (d === 'dismiss' || /^confirm:[^:]+:no$/.test(d)) return 'danger';
   if (/^grant:revoke:/.test(d)) return 'danger';
   if (/^menu:/.test(d) || /^cmd:/.test(d) || /^model:set:/.test(d)) return 'primary';
+  if (/^sk:/.test(d) || /^pg:/.test(d) || /^help:sec:/.test(d) || /^model:smart:/.test(d)) return 'primary';
   if (/^welcome:/.test(d)) return 'primary';
   if (/^confirm:[^:]+:edit$/.test(d)) return 'primary';
   if (/^factory:/.test(d) || /^tools:/.test(d)) return 'primary';
@@ -1183,6 +1289,8 @@ function mainMenuKeyboard() {
       [btn(b.accounts, 'menu:accounts'), btn(b.files, 'menu:files')],
       [btn(b.knowledge, 'menu:knowledge'), btn(b.gamedev, 'menu:gamedev')],
       [btn(b.stream, 'menu:stream'), btn(b.system, 'menu:system')],
+      [btn(b.factory, 'menu:factory'), btn(b.services, 'menu:services'), btn(b.tools, 'menu:tools')],
+      [btn(b.skills, 'menu:skills')],
       [btn(b.memory, 'menu:memory'), btn(b.quota, 'menu:quota')],
       [btn(b.addGroup, 'menu:addgroup'), btn(b.support, 'menu:support')],
     ],
@@ -1323,9 +1431,27 @@ const panelStacks = new Map(); // chatId -> [screenKey, ...]
 
 function panelScreen(key, chatId, userId) {
   const b = UI_TEXT.buttons;
+  // Batch K port — dynamic screens (category pages, help sections):
+  // handled before the static switch so Back-stack keys like
+  // 'cat:media:1' and 'helpsec:live' round-trip through showPanel.
+  if (key.startsWith('cat:')) {
+    const [, catKey, page] = key.split(':');
+    const pg = presentation.categoryPage(catKey, Number(page) || 0, SKILLS.list);
+    if (!pg.ok) return null;
+    return { text: pg.text, replyMarkup: pg.replyMarkup };
+  }
+  if (key.startsWith('helpsec:')) {
+    const section = groupedCommands().find((s) => s.key === key.slice('helpsec:'.length));
+    if (!section) return null;
+    const t = presentation.helpSectionText(section);
+    if (!t.ok) return null;
+    return { text: t.text, replyMarkup: presentation.helpSectionKeyboard() };
+  }
   switch (key) {
     case 'home': return { text: UI_TEXT.welcomeCollapsed, replyMarkup: welcomeKeyboard(false) };
-    case 'help': return { text: helpText(), replyMarkup: nextStepsKeyboard('help') };
+    case 'help': return { text: helpText(), replyMarkup: helpKeyboard() };
+    case 'commands': { const g = groupedCommands(); return { text: presentation.helpOverviewText(g), replyMarkup: presentation.helpOverviewKeyboard(g) }; }
+    case 'skills': return { text: presentation.skillsOverviewText(), replyMarkup: presentation.skillsOverviewKeyboard() };
     case 'chat': return { text: UI_TEXT.submenuChat, replyMarkup: backHomeKeyboard() };
     case 'live': return { text: UI_TEXT.submenuLive, replyMarkup: liveKeyboard() };
     case 'browser': return { text: UI_TEXT.submenuBrowser, replyMarkup: browserKeyboard() };
@@ -1388,14 +1514,41 @@ async function panelHome(chatId, messageId, userId) {
 }
 
 function modelPickerKeyboard(currentModel) {
-  const rows = UI_TEXT.models.map((m) => [btn((m.id === currentModel ? '✓ ' : '') + m.label, `model:set:${m.id}`)]);
+  // Batch K port — smart pick on top (smart-model-spec.md): the three
+  // options pick live from the probe + measured latencies; the full
+  // individual list stays below, every model still selectable by hand.
+  // (The live pick + why is shown in modelPickerText above the list.)
+  const rows = [
+    [btn('✦ بهترین مدل', 'model:smart:best'), btn('► سریع‌ترین مدل', 'model:smart:fastest')],
+    [btn('◈ ارزون‌ترین مدل', 'model:smart:cheapest')],
+  ];
+  for (const m of UI_TEXT.models) rows.push([btn((m.id === currentModel ? '✓ ' : '') + m.label, `model:set:${m.id}`)]);
   rows.push([btn(UI_TEXT.buttons.dismiss, 'dismiss')]);
   return { inline_keyboard: rows };
 }
 
 function modelPickerText(currentModel) {
-  return `<b>مدل گفت‌وگو:</b> <code>${escapeHtml(modelLabel(currentModel))}</code>
-یکی را انتخاب کن:`;
+  const pick = liveSmartPick();
+  const smartLine = pick.best
+    ? `\n${presentation.smartPickText(pick)}`
+    : '\nهنوز مدلی پروب نشده؛ بهترین/سریع‌ترین/ارزون‌ترین بعد از پروب مشخص می‌شود.';
+  return `<b>مدل گفت‌وگو:</b> <code>${escapeHtml(modelLabel(currentModel))}</code>${smartLine}\nیکی را انتخاب کن:`;
+}
+
+// Apply a smart pick: choose the live model for the criterion, set
+// it for this user, and say the pick + why in one line.
+function applySmartPick(userId, kind) {
+  const pick = liveSmartPick();
+  const wanted = kind === 'best' ? pick.best : kind === 'fastest' ? pick.fastest : pick.cheapest;
+  if (!wanted) return { ok: false, error: 'هنوز مدلی جواب نداده؛ پروب دوباره امتحان می‌کند.' };
+  const old = userModel(userId);
+  setUserModel(userId, wanted);
+  const kindFa = kind === 'best' ? 'بهترین' : kind === 'fastest' ? 'سریع‌ترین' : 'ارزون‌ترین';
+  const why = pick.reasons[kind === 'best' ? 'best' : kind === 'fastest' ? 'fastest' : 'cheapest'];
+  return {
+    ok: true, model: wanted, old,
+    text: `${modelPickerText(wanted)}\n<i>${kindFa} انتخاب شد:</i> <code>${escapeHtml(modelLabel(wanted))}</code> — ${escapeHtml(why)}`,
+  };
 }
 
 // Approval card: تایید / ویرایش / لغو. Nothing consequential runs
@@ -1599,69 +1752,70 @@ async function downloadTelegramFile(fileId, destPath) {
 
 function diskText() {
   const d = diskInfo();
-  const lines = ['<b>▤ وضعیت دیسک:</b>'];
-  if (d.ok) {
-    lines.push(`کل: <code>${fmtGB(d.total)}</code>`);
-    lines.push(`استفاده شده: <code>${fmtGB(d.used)}</code>`);
-    lines.push(`آزاد: <code>${fmtGB(d.free)}</code>`);
-  } else {
-    lines.push('خوانده نشد.');
-  }
-  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل`);
-  lines.push(`لاگ ربات: <code>${fileSizeKB(path.join(__dirname, 'mini-hermes.log'))}</code>`);
-  lines.push(`حافظه‌ی ماندگار: <code>${(memoryFileSize() / 1024).toFixed(1)} KB</code> از <code>256 KB</code>`);
-  const toolsLine = Object.entries(TOOLS)
-    .map(([k, v]) => `${k}: ${v ? 'نصب است' : 'نصب نیست'}`)
-    .join('، ');
-  lines.push(`ابزارها: ${toolsLine}`);
-  return lines.join('\n');
+  const diskLines = d.ok
+    ? [`کل: <code>${fmtGB(d.total)}</code>`, `استفاده شده: <code>${fmtGB(d.used)}</code>`, `آزاد: <code>${fmtGB(d.free)}</code>`]
+    : ['خوانده نشد.'];
+  const totalTools = Object.keys(TOOLS).length;
+  const installedTools = Object.values(TOOLS).filter(Boolean).length;
+  const missingTools = Object.entries(TOOLS).filter(([, v]) => !v).map(([k]) => k);
+  const toolLines = [`نصب شده: <code>${installedTools}</code> از <code>${totalTools}</code> ابزار`];
+  if (missingTools.length) toolLines.push(`نصب نیست: <code>${missingTools.join('، ')}</code>`);
+  // Batch K port: short structured answer (bold headings + short
+  // lists, never a wall of text) via presentation.formatPanel.
+  return presentation.formatPanel('▤ وضعیت دیسک', [
+    { heading: 'دیسک', lines: diskLines },
+    { heading: 'فایل‌ها', lines: [
+      `مهارت‌ها: <code>${SKILLS.count}</code> فایل`,
+      `لاگ ربات: <code>${fileSizeKB(path.join(__dirname, 'mini-hermes.log'))}</code>`,
+      `حافظه‌ی ماندگار: <code>${(memoryFileSize() / 1024).toFixed(1)} KB</code> از <code>${MEMORY_CAP_LABEL}</code>`,
+    ] },
+    { heading: 'ابزارها', lines: toolLines },
+  ]);
 }
 
 function statusText() {
   const keys = [GEMINI_API_KEY, GEMINI_API_KEY_2].filter(Boolean).length;
-  const toolsLine = Object.entries(TOOLS)
-    .map(([k, v]) => `${k}: ${v ? 'نصب است' : 'نصب نیست'}`)
-    .join('، ');
-  return [
-    '<b>● وضعیت ربات:</b>',
-    `روشن از <code>${Math.floor(process.uptime() / 60)}</code> دقیقه پیش`,
-    `رم مصرفی: <code>${(process.memoryUsage().rss / 1048576).toFixed(0)} MB</code>`,
-    `رم آزاد سیستم: <code>${(os.freemem() / 1073741824).toFixed(1)} GB</code> از <code>${(os.totalmem() / 1073741824).toFixed(1)} GB</code>`,
-    `Node: <code>${process.version}</code>`,
-    modelProbeLine(),
-    streamDaemonLine(),
-    healDiagnosisLine(),
-    `کلیدهای هوش مصنوعی: <code>${keys}</code> عدد تنظیم شده`,
-    `مهارت‌ها: <code>${SKILLS.count}</code> فایل`,
-    `ابزارها: ${toolsLine}`,
-    'پولینگ: <code>فعال</code>',
-    '',
-    quotaBlockText(),
-  ].join('\n');
+  return presentation.formatPanel('● وضعیت ربات', [
+    { heading: 'ربات', lines: [
+      `روشن از <code>${Math.floor(process.uptime() / 60)}</code> دقیقه پیش`,
+      `رم مصرفی: <code>${(process.memoryUsage().rss / 1048576).toFixed(0)} MB</code>`,
+      `رم آزاد سیستم: <code>${(os.freemem() / 1073741824).toFixed(1)} GB</code> از <code>${(os.totalmem() / 1073741824).toFixed(1)} GB</code>`,
+      `Node: <code>${process.version}</code>`,
+      'پولینگ: <code>فعال</code>',
+    ] },
+    { heading: 'مدل', lines: [
+      modelProbeLine(),
+      `کلیدهای هوش مصنوعی: <code>${keys}</code> عدد تنظیم شده`,
+      `مهارت‌ها: <code>${SKILLS.count}</code> فایل`,
+    ] },
+    { heading: 'سرویس‌ها', lines: [streamDaemonLine(), healDiagnosisLine()] },
+    { heading: '◔ سهمیه', lines: quotaLines() },
+  ]);
 }
 
 function limitsText() {
-  return [
-    '<b>⊘ محدودیت‌ها:</b>',
-    `سهمیه‌ی Codespaces: <code>${QUOTA.coreHoursPerMonth}</code> core-hour در ماه`,
-    `روی ۲ هسته: حدود <code>${QUOTA.hoursPerDay2Core}</code> ساعت در روز`,
-    `توقف خودکار پس از <code>${QUOTA.idleStopMinutesDefault}</code> دقیقه بیکاری (حداکثر <code>${QUOTA.idleStopMinutesMax}</code> دقیقه)`,
-    `دیسک: <code>${QUOTA.diskGB} GB</code>؛ رم: <code>${QUOTA.ramGB} GB</code>`,
-    'کارتی ثبت نیست، پس هزینه‌ی غافلگیرکننده‌ای نیست؛ وقتی سهمیه تمام شود، کداسپیس تا ماه بعد روشن نمی‌شود.',
-    'ربات فقط وقتی کداسپیس روشن است زنده است؛ خودش نمی‌تواند خودش را روشن کند.',
-    '',
-    quotaBlockText(),
-  ].join('\n');
+  return presentation.formatPanel('⊘ محدودیت‌ها', [
+    { heading: 'سهمیه‌ی Codespaces', lines: [
+      `سهمیه‌ی Codespaces: <code>${QUOTA.coreHoursPerMonth}</code> core-hour در ماه`,
+      `روی ۲ هسته: حدود <code>${QUOTA.hoursPerDay2Core}</code> ساعت در روز`,
+      `توقف خودکار پس از <code>${QUOTA.idleStopMinutesDefault}</code> دقیقه بیکاری (حداکثر <code>${QUOTA.idleStopMinutesMax}</code> دقیقه)`,
+      `دیسک: <code>${QUOTA.diskGB} GB</code>؛ رم: <code>${QUOTA.ramGB} GB</code>`,
+    ] },
+    { heading: 'نکته', lines: [
+      'کارتی ثبت نیست، پس هزینه‌ی غافلگیرکننده‌ای نیست؛ وقتی سهمیه تمام شود، کداسپیس تا ماه بعد روشن نمی‌شود.',
+      'ربات فقط وقتی کداسپیس روشن است زنده است؛ خودش نمی‌تواند خودش را روشن کند.',
+    ] },
+    { heading: '◔ سهمیه', lines: quotaLines() },
+  ]);
 }
 
 // Quota block: measured run time of this bot (quota.js), shared by
 // /limits and /status and the «سهمیه» menu button. The figures are the
 // bot's own measured minutes, not GitHub's official remaining quota —
 // the disclaimer line says so in the message itself.
-function quotaBlockText() {
+function quotaLines() {
   const s = quota.snapshot();
   const lines = [
-    '<b>◔ سهمیه (زمان روشن بودن ربات):</b>',
     `امروز: <code>${quota.fmtDuration(s.dayUsed)}</code> استفاده شده، <code>${quota.fmtDuration(s.dayRemaining)}</code> مانده (سقف <code>${quota.fmtDuration(s.dailyBudgetMin)}</code>)`,
     `این ماه: <code>${quota.fmtDuration(s.monthUsed)}</code> استفاده شده، <code>${quota.fmtDuration(s.monthRemaining)}</code> مانده (سقف <code>${quota.fmtDuration(s.monthlyBudgetMin)}</code>)`,
     `نشست فعلی: <code>${quota.fmtDuration(s.sessionMin)}</code>`,
@@ -1670,21 +1824,28 @@ function quotaBlockText() {
   if (s.dayWarn) lines.push('! هشدار: سهمیه‌ی امروزت کمتر از ۱۵ دقیقه مانده.');
   if (s.monthWarn) lines.push('! هشدار: سهمیه‌ی این ماهت کمتر از ۵ ساعت مانده.');
   lines.push('این عددها زمان اندازه‌گیری‌شده‌ی روشن بودن همین ربات‌اند، نه سهمیه‌ی واقعی گیت‌هاب؛ اگر کداسپیس برای کار دیگری هم روشن بوده، سهمیه‌ی واقعی کمتر است.');
-  return lines.join('\n');
+  return lines;
+}
+
+function quotaBlockText() {
+  return ['<b>◔ سهمیه (زمان روشن بودن ربات):</b>', ...quotaLines()].join('\n');
 }
 
 function memoryText(chatId, userId) {
   const key = `${chatId}:${userId}`;
   const summaries = (persistentMemory.summaries[key] || []).length;
   const facts = Object.keys(persistentMemory.facts[userId] || {}).length;
-  return [
-    '<b>◉ حافظه:</b>',
-    `گفت‌وگوی جاری: <code>${turnsStored(chatId, userId)}</code> نوبت (سقف <code>۳۰</code> نوبت در رم)`,
-    `خلاصه‌های قدیمی ذخیره‌شده: <code>${summaries}</code>`,
-    `حقایق ثبت‌شده‌ی تو: <code>${facts}</code>`,
-    `فایل حافظه: <code>${(memoryFileSize() / 1024).toFixed(1)} KB</code> از <code>256 KB</code>`,
-    'حافظه وقتی کداسپیس خاموش شود از رم می‌رود، ولی خلاصه‌ها و حقایق در فایل می‌مانند.',
-  ].join('\n');
+  return presentation.formatPanel('◉ حافظه', [
+    { heading: 'گفت‌وگو', lines: [
+      `گفت‌وگوی جاری: <code>${turnsStored(chatId, userId)}</code> نوبت (سقف <code>۳۰</code> نوبت در رم)`,
+      `خلاصه‌های قدیمی ذخیره‌شده: <code>${summaries}</code>`,
+    ] },
+    { heading: 'ذخیره‌شده', lines: [
+      `حقایق ثبت‌شده‌ی تو: <code>${facts}</code>`,
+      `فایل حافظه: <code>${(memoryFileSize() / 1024).toFixed(1)} KB</code> از <code>${MEMORY_CAP_LABEL}</code>`,
+    ] },
+    { heading: 'نکته', lines: ['حافظه وقتی کداسپیس خاموش شود از رم می‌رود، ولی خلاصه‌ها و حقایق در فایل می‌مانند.'] },
+  ]);
 }
 
 // The command registry — the single source of truth for /help and for
@@ -1698,14 +1859,18 @@ const COMMANDS = [
   { name: 'new', desc: 'شروع گفت‌وگوی تازه (پاک کردن زمینه)' },
   { name: 'status', desc: 'وضعیت ربات' },
   { name: 'disk', desc: 'وضعیت دیسک' },
+  { name: 'selftest', desc: 'خودآزمایی ربات: دیسک، کلیدها، ابزارها' },
+  { name: 'clean', desc: 'پاک کردن کش/لاگ/فایل‌های موقت' },
   { name: 'limits', desc: 'محدودیت‌ها و سهمیه' },
   { name: 'memory', desc: 'وضعیت حافظه' },
   { name: 'scan', desc: 'اسکن دیسک با نوار پیشرفت' },
+  { name: 'readiness', desc: 'آمادگی ابزارها و قابلیت‌ها: /readiness' },
   { name: 'clear-memory', desc: 'پاک کردن حافظه‌ی گفت‌وگو (با تایید)' },
   { name: 'run', desc: 'دستور فقط-خواندنی (df -h ، du -sh ، ls ، node --version)' },
   { name: 'cancel', desc: 'لغو کار در حال اجرا' },
   { name: 'secrets', desc: 'فهرست نام کلیدهای ذخیره‌شده (فقط نام، نه مقدار)' },
   { name: 'secret', desc: 'گرفتن یک کلید ذخیره‌شده: /secret <نام>' },
+  { name: 'addkey', desc: 'افزودن کلید تازه در چت خصوصی: /addkey <نام>' },
   { name: 'access', desc: 'دسترسی‌های گروه (فقط مالک، در گروه)' },
   { name: 'gif', desc: 'ساخت گیف از عکس یا ویدیو (با متن فارسی)' },
   // v3 commands — each maps to a real tool handler below.
@@ -1719,7 +1884,7 @@ const COMMANDS = [
   { name: 'research', desc: 'جست‌وجوی مقاله و کتاب: /research <موضوع>' },
   { name: 'drug', desc: 'اطلاعات دارو: /drug <نام دارو>' },
   { name: 'movie', desc: 'اطلاعات فیلم/سریال: /movie <نام>' },
-  { name: 'scores', desc: 'نتیجه‌ی زنده‌ی فوتبال: /scores <لیگ>' },
+  { name: 'scores', desc: 'نتیجه‌ی زنده‌ی فوتبال: /scores <لیگ یا تیم>' },
   { name: 'radio', desc: 'جست‌وجوی ایستگاه رادیو: /radio <نام>' },
   { name: 'music', desc: 'جست‌وجوی آهنگ/خواننده: /music <نام>' },
   { name: 'doc', desc: 'ساخت سند: /doc <docx|xlsx|pptx|pdf> <عنوان>' },
@@ -1727,6 +1892,7 @@ const COMMANDS = [
   { name: 'site', desc: 'ساخت سایت: /site <نام>' },
   { name: 'bot', desc: 'ساخت اسکافلد بات تلگرام: /bot <نام>' },
   { name: 'userbot', desc: 'وضعیت یوزربات و راه ورود آن: /userbot' },
+  { name: 'mcp', desc: 'کار با تلگرام به‌عنوان حساب کاربری: /mcp <status|dialogs|history|info|send|click>' },
   { name: 'readpage', desc: 'خواندن متن صفحه: /readpage <آدرس>' },
   { name: 'config', desc: 'ساخت پیکربندی: /config <devcontainer|env|workflow> <نام>' },
   { name: 'arxiv', desc: 'جست‌وجوی پیش‌چاپ: /arxiv <موضوع>' },
@@ -1750,19 +1916,51 @@ const COMMANDS = [
 ];
 
 function helpText() {
-  const lines = ['<b>§ راهنما — دستورهای واقعی ربات:</b>'];
-  for (const c of COMMANDS) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
-  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل (${skillsMod.listSkills().wired} تا وصل و قابل‌اجرا — /skills). ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، دلار، مرورگر، سندها، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی.`);
-  lines.push('ذخیره‌ی کلید: «ذخیره <code>نام</code>: <code>مقدار</code>» — فقط در چت خصوصی.');
+  // v6.1 presentation: /help is a tidy menu, never a wall. The full
+  // command list lives behind the "§ همه‌ی دستورها" screen (menu:
+  // commands) — one tap away, never dumped into the chat.
+  return [
+    '<b>§ راهنما</b>',
+    'من مینی‌هرمس هستم؛ متن، ویس، عکس یا فایل بفرست.',
+    'هر سوالی بپرس؛ اگر جوابش به‌روز است، از منبع زنده می‌گیرم و منبع و زمان را می‌گویم.',
+    'از منوی زیر شروع کن — «§ همه‌ی دستورها» فهرست کامل دستورهاست.',
+  ].join('\n');
+}
+
+// The full command list, grouped by topic (Batch K port) — one
+// section per screen, opened from the overview with buttons. The
+// flat 55-line dump is gone; every command still appears exactly
+// once, in its section (groupCommands puts strays in «دیگر»).
+function groupedCommands() {
+  return presentation.groupCommands(COMMANDS);
+}
+
+// Back-compat: the old flat list, now grouped with section headings
+// (kept only for callers that need the whole list as text).
+function commandsText() {
+  const lines = ['<b>§ همه‌ی دستورها:</b>'];
+  for (const s of groupedCommands()) {
+    lines.push(`<b>${s.label}:</b>`);
+    for (const c of s.commands) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
+  }
   lines.push('فایل بفرست تا بخوانمش: عکس، ویس، ویدیو، سند — تا <code>۲۰ مگابایت</code>.');
   lines.push('در چت خصوصی هر پیامی جواب داده می‌شود؛ در گروه فقط با منشن، ریپلای یا صدا زدن نام من (هرمس / مینی هرمس / مینی)، و فقط برای مالک یا کسانی که مالک به آن‌ها دسترسی داده.');
   return lines.join('\n');
 }
 
+// Help keyboard: the categorized main menu + the full-list screen.
+function helpKeyboard() {
+  const rows = mainMenuKeyboard().inline_keyboard.slice();
+  rows.push([btn('§ همه‌ی دستورها', 'menu:commands')]);
+  rows.push([btn(UI_TEXT.buttons.back, 'menu:back'), btn(UI_TEXT.buttons.home, 'menu:home')]);
+  return { inline_keyboard: rows };
+}
+
 function unknownCommandText(name) {
-  const lines = [`<b>${UI_TEXT.unknownCommand(escapeHtml(name))}</b>`, '', 'دستورهای واقعی:'];
-  for (const c of COMMANDS) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
-  return lines.join('\n');
+  // v6.1 presentation: a short reply + the menu (the caller attaches
+  // mainMenuKeyboard). Never the ~35-command wall again — /stop used
+  // to dump the whole list into the chat.
+  return `<b>${UI_TEXT.unknownCommand(escapeHtml(name))}</b>\nاز منوی زیر انتخاب کن؛ همه‌ی کارها آن‌جاست.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1775,28 +1973,317 @@ const pendingActions = new Map(); // id -> { kind, userId, chatId, messageId }
 function confirmTextFor(kind, detail) {
   const note = detail ? `\nیادداشت: ${escapeHtml(detail)}` : '';
   if (kind === 'clear-memory') return `<b>حافظه‌ی گفت‌وگوی تو پاک شود؟</b>\nاین کار برگشت ندارد.${note}`;
+  if (kind === 'file-delete') return `<b>فایل «${escapeHtml(detail || '')}» حذف شود؟</b>\nاین کار برگشت ندارد — فایل از پوشه‌ی مجاز سرور پاک می‌شود.${note}`;
   if (kind === 'purchase') return `<b>خرید انجام شود؟</b>${note}\nبدون تایید تو هیچ پولی جابه‌جا نمی‌شود.`;
+  if (kind === 'secret-store') return `<b>کلید «${escapeHtml(detail || '')}» ذخیره شود؟</b>\nفقط برچسب نشان داده می‌شود؛ مقدار کلید هرگز در چت برنمی‌گردد.${note}`;
+  if (kind === 'game-build') return `<b>بازی «${escapeHtml(detail || 'بازی')}» ساخته شود؟</b>${note}`;
+  if (kind === 'site-build') return `<b>سایت «${escapeHtml(detail || 'سایت')}» ساخته شود؟</b>${note}`;
+  if (kind === 'doc-build') return `<b>سند «${escapeHtml(detail || 'سند')}» ساخته شود؟</b>${note}`;
   return `این کار انجام شود؟${note}`;
 }
 
-async function createConfirm(msg, kind, detail, extra = {}) {
+// v6.1 readiness cache: checkReadiness() runs ONCE (first use —
+// startup fires it in the background) and every gate reuses the
+// result. Never logs values, only missing ids (see startup log).
+let readinessPromise = null;
+function getReadiness() {
+  if (!readinessPromise) readinessPromise = readiness.checkReadiness();
+  return readinessPromise;
+}
+
+// Register a pending action (approval card): one id, one 5-minute
+// expiry. On expiry the card is either edited to "لغو شد (زمان تایید
+// گذشت)" (expire 'cancel' — standalone proposal/confirm messages) or
+// has its buttons stripped in place (expire 'strip' — the تایید/لغو
+// pair attached to an AI answer, whose text must survive).
+function registerPendingAction({ kind, userId, chatId, messageId, expire = 'cancel', ...extra }) {
   const id = `p${Date.now()}-${++pendingCounter}`;
+  pendingActions.set(id, { id, kind, userId, chatId, messageId, ...extra });
+  setTimeout(() => {
+    const p = pendingActions.get(id);
+    if (!p) return;
+    pendingActions.delete(id);
+    if (expire === 'strip') {
+      tg('editMessageReplyMarkup', { chat_id: p.chatId, message_id: p.messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {});
+    } else {
+      editHtml(p.chatId, p.messageId, `${UI_TEXT.cancelled} (زمان تایید گذشت)`).catch(() => {});
+    }
+  }, 5 * 60 * 1000).unref?.();
+  return id;
+}
+
+async function createConfirm(msg, kind, detail, extra = {}) {
+  const id = registerPendingAction({
+    kind, userId: msg.from?.id || 0, chatId: msg.chat.id, messageId: 0,
+    detail: detail || '', ...extra,
+  });
   const sent = await sendHtml(msg.chat.id, {
     text: confirmTextFor(kind, detail),
     reply_markup: confirmKeyboard(id),
     reply_to_message_id: msg.message_id,
   });
-  pendingActions.set(id, {
-    id, kind, detail: detail || '', userId: msg.from?.id || 0, chatId: msg.chat.id, messageId: sent.message_id,
-    ...extra,
-  });
-  setTimeout(() => {
-    const p = pendingActions.get(id);
-    if (!p) return;
-    pendingActions.delete(id);
-    editHtml(p.chatId, p.messageId, `${UI_TEXT.cancelled} (زمان تایید گذشت)`).catch(() => {});
-  }, 5 * 60 * 1000).unref?.();
+  const p = pendingActions.get(id);
+  if (p) p.messageId = sent.message_id;
   return id;
+}
+
+// ---------------------------------------------------------------------------
+// v6.1 build proposals + execution (single-confirm rule).
+// One approval consumes the request; the build starts IMMEDIATELY —
+// no second confirmation round, ever. The proposal message carries
+// تایید/لغو ONLY (contextualItems with proposalId); the build runs
+// the file-creation tool for real, verifies on disk, and SENDS the
+// file as a document. A "built" message goes out ONLY after the file
+// is verified AND attached.
+// ---------------------------------------------------------------------------
+
+// The last game file, kept as a STABLE copy (builders delete their
+// temp file after sending; the stable copy survives for "فایلشو
+// بفرست" and the edit loop).
+function recordLastGame(userId, { path: srcPath, name, title, prompt, genre, chatId }) {
+  const stable = path.join(os.tmpdir(), `mini-hermes-last-game-${userId}.html`);
+  try { fs.copyFileSync(srcPath, stable); } catch { return null; }
+  const entry = {
+    path: stable, name: name || 'game.html', title: title || 'بازی',
+    prompt: prompt || '', genre: genre || null, chatId, updatedAt: Date.now(),
+  };
+  lastGame.set(userId, entry);
+  return entry;
+}
+
+// Template-genre game: buildGame + verifyGame + sendTelegramFile.
+// Returns { ok, bytes, genre } or { ok:false, error }. The file is
+// recorded as lastGame (stable copy) before the temp file is removed.
+async function buildAndSendGame(chatId, userId, { genre, title, prompt }) {
+  const g = games.normalizeGenre ? games.normalizeGenre(genre) : String(genre || 'runner').toLowerCase();
+  const name = `${title}.html`;
+  const outPath = path.join(os.tmpdir(), `mini-hermes-game-${Date.now()}.html`);
+  fs.writeFileSync(outPath, games.buildGame(g, title), 'utf8');
+  const v = await games.verifyGame(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
+  if (!v.ok) {
+    try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+    return { ok: false, error: v.error || 'تایید بازی ناموفق بود.' };
+  }
+  const bytes = fs.statSync(outPath).size;
+  await sendTelegramFile('sendDocument', chatId, outPath, name,
+    `بازی ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. (${g})`);
+  recordLastGame(userId, { path: outPath, name, title, prompt: prompt || title, genre: g, chatId });
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return { ok: true, bytes, genre: g };
+}
+
+// Any game build for a proposal: template genre -> the template
+// pipeline; anything else -> the AI generator (gamedev.generateGame,
+// verified on disk before it returns ok). Sends the file itself.
+async function runGameBuild(p) {
+  const genre = p.genre || buttons.extractGameGenre(p.prompt || '') || null;
+  const title = p.title || 'بازی';
+  if (genre && (games.GENRES_2D.includes(genre) || games.GENRES_3D.includes(genre))) {
+    const built = await buildAndSendGame(p.chatId, p.userId, { genre, title, prompt: p.prompt });
+    return built.ok
+      ? { ok: true, summary: `بازی «${title}» ساخته و تایید شد — ${built.bytes} بایت.` }
+      : built;
+  }
+  const g = await gamedev.generateGame({ prompt: p.prompt || title, title });
+  if (!g.ok) return { ok: false, error: g.error };
+  await sendTelegramFile('sendDocument', p.chatId, g.path, `${title}.html`,
+    `بازی ساخته شد و تایید شد: ${g.bytes} بایت.`);
+  recordLastGame(p.userId, { path: g.path, name: `${title}.html`, title, prompt: p.prompt || title, genre: genre || 'ai', chatId: p.chatId });
+  return { ok: true, summary: `بازی «${title}» ساخته و تایید شد — ${g.bytes} بایت.` };
+}
+
+// Single-file site build (dev.buildSite + dev.verifySite + send).
+async function runSiteBuild(p) {
+  const title = p.title || 'سایت من';
+  const rest = (p.prompt || '').replace(/.*سایت بساز\s*/, '').trim();
+  const kind = ((rest.split(/\s+/)[0] || 'landing')).toLowerCase();
+  const outPath = path.join(os.tmpdir(), `mini-hermes-site-${Date.now()}.html`);
+  fs.writeFileSync(outPath, dev.buildSite(title, kind), 'utf8');
+  const v = await dev.verifySite(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
+  if (!v.ok) {
+    try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+    return { ok: false, error: v.error || 'تایید سایت ناموفق بود.' };
+  }
+  const bytes = fs.statSync(outPath).size;
+  await sendTelegramFile('sendDocument', p.chatId, outPath, 'index.html',
+    'سایت ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. دیپلوی فقط با تایید صریح تو.');
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return { ok: true, summary: `سایت «${title}» ساخته و تایید شد — ${bytes} بایت.` };
+}
+
+// Document build (docs.createDoc + send). Kind from the prompt
+// (اکسل/پاورپوینت/pdf, else docx), like the free-text route.
+async function runDocBuild(p) {
+  const prompt = p.prompt || '';
+  const kind = /xlsx|اکسل/.test(prompt) ? 'xlsx' : /pptx|پاورپوینت/.test(prompt) ? 'pptx' : /pdf/i.test(prompt) ? 'pdf' : 'docx';
+  const title = (p.title && p.title !== 'سند') ? p.title : 'سند';
+  const outPath = path.join(os.tmpdir(), `mini-hermes-doc-${Date.now()}.${kind}`);
+  const r = await docs.createDoc(kind, outPath, title, []);
+  if (!r.ok) return { ok: false, error: r.error || 'ساخت سند ناموفق بود.' };
+  const bytes = fs.statSync(outPath).size;
+  await sendTelegramFile('sendDocument', p.chatId, outPath, `${title}.${kind}`,
+    `سند ساخته شد: ${kind} — ${r.paragraphs || r.rows || r.slides || r.pages || ''} مورد — ${r.verified ? r.verified.bytes : bytes} بایت`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return { ok: true, summary: `سند «${title}» ساخته شد — ${bytes} بایت.` };
+}
+
+// Send a REAL build proposal: short Persian text naming the build +
+// the تایید/لغو pair ONLY. Game proposals are readiness-gated: if a
+// needed capability is missing, NO proposal goes out — a plain
+// message names the missing piece instead.
+async function sendBuildProposal(msg, { kind, prompt, genre, title }) {
+  const chatId = msg.chat.id;
+  const userId = msg.from?.id || 0;
+  if (kind === 'game-build') {
+    const r = await getReadiness();
+    const missing = readiness.readyFor(r, ['node', 'game-builder', 'gamedev-ai']);
+    if (missing.length) {
+      const labels = missing.map((id) => (r.checks.find((c) => c.id === id) || {}).label || id);
+      const line = missing.includes('gamedev-ai')
+        ? 'هوش مصنوعی وصل نیست، نمی‌تونم بازی بسازم.'
+        : `نمی‌تونم بازی بسازم — این‌ها آماده نیست: ${labels.join('، ')}`;
+      await sendHtml(chatId, { text: line, reply_to_message_id: msg.message_id });
+      return null;
+    }
+  }
+  const text = kind === 'game-build'
+    ? `بازی «${title}» رو بسازم؟${genre ? ` (ژانر: ${genre})` : ''}`
+    : kind === 'site-build' ? `سایت «${title}» رو بسازم؟`
+    : `سند «${title}» رو بسازم؟`;
+  const id = registerPendingAction({
+    kind, userId, chatId, messageId: 0, prompt: prompt || '', genre: genre || null, title,
+  });
+  const sent = await sendHtml(chatId, {
+    text,
+    reply_markup: contextualKeyboard({ proposalId: id }),
+    reply_to_message_id: msg.message_id,
+  });
+  const p = pendingActions.get(id);
+  if (p) p.messageId = sent.message_id;
+  return id;
+}
+
+// Run a confirmed build NOW: edit the proposal message to the
+// processing state (with the existing task stop button), run the real
+// build, send the file, then edit the message to the verified success
+// line (bytes) or the EXACT honest error. Never a fake success.
+async function executeProposalBuild(p) {
+  const buildTask = {
+    id: `b${Date.now()}-${++taskCounter}`, chatId: p.chatId, userId: p.userId,
+    cancelled: false, messageId: p.messageId, lastText: 'در حال ساخت…',
+  };
+  const prevTask = runningTasks.get(p.userId);
+  runningTasks.set(p.userId, buildTask);
+  await editHtml(p.chatId, p.messageId, 'در حال ساخت…', stopKeyboard(buildTask.id));
+  let result;
+  try {
+    if (p.kind === 'game-build') result = await runGameBuild(p);
+    else if (p.kind === 'site-build') result = await runSiteBuild(p);
+    else if (p.kind === 'doc-build') result = await runDocBuild(p);
+    else result = { ok: false, error: 'نوع ساخت ناشناخته است.' };
+  } catch (err) {
+    result = { ok: false, error: err.message };
+  }
+  if (prevTask) runningTasks.set(p.userId, prevTask);
+  else runningTasks.delete(p.userId);
+  if (buildTask.cancelled) return result; // the stop handler already edited the message
+  if (result.ok) {
+    await editHtml(p.chatId, p.messageId, `${UI_TEXT.done} ${escapeHtml(result.summary || '')}`);
+  } else {
+    await editHtml(p.chatId, p.messageId, `ساخته نشد: ${escapeHtml(result.error || '')}`);
+  }
+  return result;
+}
+
+// An explicit free-text build request -> { kind, prompt, genre, title }
+// or null. ("یه بازی سه‌بعدی می‌خوام", "سایت بساز", "ورد بساز",
+// "یه backgammon درست کن" — the v4.1 game patterns route here too,
+// so a free-text build ALWAYS proposes first; only the /game, /site,
+// /doc slash commands build immediately.)
+function detectExplicitBuild(text) {
+  const t = String(text || '');
+  if ((/بازی/.test(t) && /(بساز|می‌خوام|میخوام|درست کن|بسازی|می‌سازی|میسازی)/.test(t))
+    || (/backgammon|تخته.?نرد/i.test(t) && /(درست کن|بساز|می‌خوام|میخوام|بسازی)/.test(t))
+    || (/^تخته.?نرد$|^backgammon$/i.test(t.trim()))) {
+    const genre = buttons.extractGameGenre(t);
+    return {
+      kind: 'game-build', prompt: t, genre,
+      title: genre === 'backgammon' ? 'تخته‌نرد' : genre === '3d' ? 'بازی سه‌بعدی' : genre ? `بازی ${genre}` : 'بازی',
+    };
+  }
+  if (/سایت|وب.?سایت/.test(t) && /(بساز|می‌خوام|میخوام|درست کن|بسازی)/.test(t)) {
+    return { kind: 'site-build', prompt: t, genre: null, title: 'سایت' };
+  }
+  if (/(سند|ورد|اکسل|پاورپوینت)/.test(t) && /(بساز|می‌خوام|میخوام|درست کن|بسازی)/.test(t)) {
+    return { kind: 'doc-build', prompt: t, genre: null, title: 'سند' };
+  }
+  return null;
+}
+
+// A change request on the last game ("فرمون رو بزرگتر کن"): game-ish
+// words or change verbs, and NOT a new build, approval, or send-file
+// request. Heuristic on purpose — a miss just falls through to the
+// normal chat handling; a hit edits the game file in place.
+function isGameChangeRequest(text) {
+  const t = String(text || '');
+  if (buttons.isApprovalText(t) || buttons.isSendFileText(t)) return false;
+  if (detectExplicitBuild(t)) return false;
+  if (/بازی بساز|بازی.*(درست کن|بساز)|سایت بساز|سند بساز|ورد بساز|اکسل بساز|پاورپوینت بساز|بات بساز/.test(t)) return false;
+  return /(تغییر|عوض|اضافه|حذف|بزرگ|کوچیک|کوچک|سریع|کند|آهسته|رنگ|صدا|موزیک|مرحله|امتیاز|سرعت|دشوار|آسون|آسان|سخت|پرش|ماشین|موتور|فرمون|بازیکن|دشمن|توپ|کاراکتر|دکمه|صفحه|پس‌زمینه|پس زمینه)/.test(t);
+}
+
+// The Long Ride loop, step 2–4: apply a change request to the last
+// game file (verified; the original is untouched on failure), then
+// send the UPDATED file with a short caption naming the change.
+async function handleGameChange(msg, cleanText) {
+  const chatId = msg.chat.id;
+  const userId = msg.from?.id || 0;
+  const g = lastGame.get(userId);
+  if (!g || !fs.existsSync(g.path)) {
+    await sendHtml(chatId, { text: 'فایل بازی پیدا نشد؛ بگو چه بازی‌ای بسازم تا از اول بسازمش.' });
+    return;
+  }
+  const status = await sendHtml(chatId, { text: 'در حال اعمال تغییر…' });
+  const r = await gamedev.editGame({ filePath: g.path, changeRequest: cleanText });
+  if (!r.ok) {
+    const line = `تغییر اعمال نشد: ${escapeHtml(r.error || '')}`;
+    if (status) await editHtml(chatId, status.message_id, line);
+    else await sendHtml(chatId, { text: line });
+    return;
+  }
+  g.updatedAt = Date.now();
+  await sendTelegramFile('sendDocument', chatId, g.path, g.name,
+    `بازی به‌روز شد: ${escapeHtml(cleanText.slice(0, 120))} — ${r.bytes} بایت، ${r.blocks} تغییر.`);
+  if (status) await editHtml(chatId, status.message_id, UI_TEXT.done);
+}
+
+// "فایلشو بفرست": send the last game now; if the file is gone but we
+// know what it was, rebuild it in the same turn and then send it;
+// if a proposal is pending, run it and send. Never deflect with
+// "issue the build command yourself".
+async function handleSendGameFile(msg, cleanText) {
+  const chatId = msg.chat.id;
+  const userId = msg.from?.id || 0;
+  const g = lastGame.get(userId);
+  if (g && fs.existsSync(g.path)) {
+    await sendTelegramFile('sendDocument', chatId, g.path, g.name,
+      `فایل بازی «${escapeHtml(g.title)}» — ${fs.statSync(g.path).size} بایت.`);
+    return;
+  }
+  if (g && g.prompt) {
+    await sendHtml(chatId, { text: 'فایل قبلی نیست؛ دوباره می‌سازمش…' });
+    const r = await runGameBuild({ kind: 'game-build', userId, chatId, messageId: 0, prompt: g.prompt, genre: g.genre, title: g.title });
+    if (!r.ok) await sendHtml(chatId, { text: `ساخته نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const p = [...pendingActions.values()].find((x) => x.userId === userId
+    && (x.kind === 'game-build' || x.kind === 'site-build' || x.kind === 'doc-build'));
+  if (p) {
+    pendingActions.delete(p.id);
+    await executeProposalBuild(p);
+    return;
+  }
+  await sendHtml(chatId, { text: 'هنوز فایل بازی‌ای نساخته‌ام؛ بگو چه بازی‌ای بسازم.' });
 }
 
 // ---------------------------------------------------------------------------
@@ -2008,11 +2495,19 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
       });
       return true;
     case 'help':
-      await send(helpText(), nextStepsKeyboard('help'));
+      await send(helpText(), helpKeyboard());
       return true;
     case 'disk':
       await send(diskText(), nextStepsKeyboard('disk'));
       return true;
+    case 'clean': {
+      const r = await backup.cleanCache();
+      const text = r.ok
+        ? `<b>▤ پاک‌سازی کش:</b>\nآزاد شد: <code>${(r.freedBytes / 1024).toFixed(1)} KB</code> (${r.freedBytes} بایت)\nفایل‌های پاک‌شده: <code>${r.files}</code>${r.files ? '\n' + r.removed.slice(0, 10).map((f) => `• ${path.basename(f.file)} — ${(f.bytes / 1024).toFixed(1)} KB`).join('\n') : '\nچیزی برای پاک کردن نبود.'}\nحافظه‌ی ماندگار و رازها دست نخورده‌اند.`
+        : `پاک‌سازی نشد: ${r.error || 'خطا'}`;
+      await send(text, nextStepsKeyboard('disk'));
+      return true;
+    }
     case 'status':
       await send(statusText(), nextStepsKeyboard('status'));
       return true;
@@ -2054,6 +2549,8 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
     case 'new': {
       clearUserContext(userId);
       lastFile.delete(userId);
+      lastGame.delete(userId);
+      for (const key of [...lastMovieSearch.keys()]) if (key.endsWith(`:${userId}`)) lastMovieSearch.delete(key);
       pendingGif.delete(userId);
       await send(UI_TEXT.newChatDone, mainMenuKeyboard());
       return true;
@@ -2088,6 +2585,19 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
     case 'scan':
       await startScanTask(msg);
       return true;
+    case 'readiness': {
+      // v6.1: per-capability readiness (same check as the startup log
+      // and the game-proposal gate) — the user can inspect it.
+      const r = await getReadiness();
+      await sendHtml(chatId, { text: `<b>◈ آمادگی ابزارها:</b>\n${escapeHtml(readiness.formatReadiness(r))}` });
+      return true;
+    }
+    case 'selftest':
+      // v6.4 JUDGMENT: self-diagnostics + live disk guard (the Altare
+      // lesson). Runs with the live Thinking status + real Stop button,
+      // same as a tapped skill; the skill formats its own output.
+      await runSkillWithStatus(chatId, userId, { name: 'self-diagnostics' }, '');
+      return true;
     case 'clear-memory':
       await createConfirm(msg, 'clear-memory');
       return true;
@@ -2099,7 +2609,7 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
         await send(UI_TEXT.secretsDmOnly);
         return true;
       }
-      const labels = secretLabels();
+      const labels = dmCredentials.listLabels().labels || [];
       await send(labels.length
         ? `کلیدهای ذخیره‌شده:\n${labels.map((l) => `• ${l}`).join('\n')}`
         : 'هیچ کلیدی ذخیره نشده.');
@@ -2116,12 +2626,30 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
         await send('نام کلید را بنویس؛ نمونه: /secret gemini');
         return true;
       }
-      const value = secretsStore.secrets[label];
-      if (value === undefined) {
+      const got = dmCredentials.getSecret(label);
+      if (!got.ok) {
         await send(`کلیدی با نام ${label} ذخیره نشده.`);
         return true;
       }
-      await send(`کلید ${label}:\n${value}`);
+      await send(`کلید ${label}:\n${got.value}`);
+      return true;
+    }
+    case 'addkey': {
+      // Guided credential intake (shared module, DM-only). No label →
+      // show the known labels; with a label → prompt for the value;
+      // the next private message IS the value (handleTrigger intake
+      // capture) and storing it still needs the تایید card.
+      if (msg.chat.type !== 'private') {
+        await send(UI_TEXT.secretsDmOnly);
+        return true;
+      }
+      const label = (args || '').trim().split(/\s+/)[0] || '';
+      if (!label) {
+        await send(dmCredentials.knownLabelsText());
+        return true;
+      }
+      const begun = dmCredentials.beginIntake(userId, label);
+      await send(begun.ok ? begun.prompt : (begun.error || 'نشد.'));
       return true;
     }
     case 'search':
@@ -2177,6 +2705,9 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
       return true;
     case 'userbot':
       await handleUserbotCommand(chatId, userId, args);
+      return true;
+    case 'mcp':
+      await handleMcpCommand(chatId, userId, args);
       return true;
     case 'readpage':
       await handleReadPageCommand(chatId, userId, args);
@@ -2251,8 +2782,35 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
       await sendHtml(chatId, { text: lines.join('\n') });
       return true;
     }
+    case 'jellykit': {
+      // v6.2: JellyKit tools — list categories, or run one tool.
+      // File tools use the DM working file (lastFile); text tools use
+      // the rest of the command line as input.
+      const jkParts = (args || '').trim().split(/\s+/).filter(Boolean);
+      if (!jkParts.length) {
+        await sendHtml(chatId, { text: jellykit.jellykitCategoriesText() });
+        return true;
+      }
+      const jkToolName = jkParts[0];
+      const jkRest = jkParts.slice(1).join(' ');
+      const jkFile = lastFile.get(userId);
+      const jkResult = await jellykit.runJellykitTool(jkToolName, { text: jkRest, file: jkFile ? jkFile.path : undefined }, { userId, chatId });
+      if (!jkResult.ok) {
+        await sendHtml(chatId, { text: jkResult.notWired ? jkResult.error : 'جلی‌کیت: ' + (jkResult.error || 'انجام نشد.') });
+        return true;
+      }
+      if (jkResult.kind === 'file' && jkResult.out) {
+        await sendTelegramFile('sendDocument', chatId, jkResult.out, path.basename(jkResult.out), jkResult.detailFa || undefined);
+      } else {
+        await sendHtml(chatId, { text: jkResult.output || jkResult.detailFa || 'انجام شد.' });
+      }
+      return true;
+    }
     case 'skill': {
       // v4: run a wired skill for real; a missing one says so exactly.
+      // v6.3 live status (umbrella order 2026-12-02 00:12): every skill
+      // run shows a Thinking status with a real Stop button and edits
+      // that same message in place with the result — via runSkillLive.
       const parts = (args || '').trim().split(/\s+/).filter(Boolean);
       if (!parts.length) {
         await sendHtml(chatId, { text: 'نام مهارت را بگو؛ مثلاً «/skill weather تهران». لیست کامل با /skills.' });
@@ -2262,16 +2820,72 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
       const skillArgs = parts.slice(1).join(' ');
       // runSkill reads named fields (query/text/...) — a bare string
       // would fall back to defaults, so pass the text as both.
-      const r = await skillsMod.runSkill(name, skillArgs ? { query: skillArgs, text: skillArgs } : {}, { userId, chatId });
+      const live = await runSkillLive(chatId, userId, name, skillArgs ? { query: skillArgs, text: skillArgs } : {});
+      if (!live || live.cancelled) return true;
+      const { r, statusMsg } = live;
+      const finish = async (text) => {
+        if (statusMsg) await editHtml(chatId, statusMsg, text);
+        else await sendHtml(chatId, { text });
+      };
+      if (r.needsApproval) {
+        // temp-approval proposal (user 2026-12-02 00:20): propose()
+        // returns ok:true + needsApproval, so it is checked BEFORE
+        // the !r.ok branch. The confirmed re-run carries the exact
+        // executeArgs merged with approved:true + approvalId, so the
+        // dispatch's isApproved path fires and the record is consumed
+        // once — no second confirmation round.
+        const kind = r.confirmKind || (r.path ? 'file-delete' : 'skill-confirm');
+        const detail = r.confirmDetail || r.path || r.proposalText || '';
+        await finish('در انتظار تایید — کارت تایید پایین را ببین.');
+        await createConfirm(msg, kind, detail, { skillName: name, skillArgs: { ...(r.executeArgs || {}), approved: true } });
+        return true;
+      }
       if (!r.ok) {
+        if (r.needsConfirm) {
+          // Approval gate (user 2026-12-02 00:20): ANY skill that needs
+          // confirmation gets a تایید/لغو card — the gate is the same
+          // everywhere, never name-locked to one skill. The kind comes
+          // from the skill (r.confirmKind); a path means file-delete;
+          // anything else re-runs the recorded skill with confirmed:true
+          // on yes ('skill-confirm' executor in the confirm branch).
+          const kind = r.confirmKind || (r.path ? 'file-delete' : 'skill-confirm');
+          const detail = r.confirmDetail || r.path || r.error || '';
+          await finish('در انتظار تایید — کارت تایید پایین را ببین.');
+          // Prefer the skill's exact re-run args (r.confirmArgs): a
+          // multi-action skill loses its action on a bare query/text
+          // re-run, so the تایید would execute the wrong action.
+          await createConfirm(msg, kind, detail, { skillName: name, skillArgs: r.confirmArgs || (skillArgs ? { query: skillArgs, text: skillArgs } : {}) });
+          return true;
+        }
         if (r.missing) {
-          await sendHtml(chatId, { text: `مهارت «${escapeHtml(name)}» هنوز وصل نیست: ${escapeHtml(r.error || '')}` });
+          await finish(`مهارت «${escapeHtml(name)}» هنوز وصل نیست: ${escapeHtml(r.error || '')}`);
         } else {
-          await sendHtml(chatId, { text: `مهارت «${escapeHtml(name)}» خطا داد: ${escapeHtml(r.error || '')}` });
+          await finish(`مهارت «${escapeHtml(name)}» خطا داد: ${escapeHtml(r.error || '')}`);
         }
         return true;
       }
-      await sendHtml(chatId, { text: `${escapeHtml(name)}: ${escapeHtml(r.output || JSON.stringify(r))}` });
+      // Core bar (user 2026-12-01): a skill that produced a file DELIVERS
+      // the file — never just announces it as JSON text. Same pattern as
+      // the /jellykit file branch above. r.out is only trusted when the
+      // file really exists on disk: text results (e.g. SRT strings in
+      // `out`) fail the existsSync check and fall through to text,
+      // unchanged.
+      if (typeof r.out === 'string' && fs.existsSync(r.out)) {
+        const ext = (r.out.split('.').pop() || '').toLowerCase();
+        const method = ext === 'jpg' || ext === 'jpeg' || ext === 'png' ? 'sendPhoto'
+          : ext === 'mp4' || ext === 'mov' ? 'sendVideo'
+          : ext === 'mp3' ? 'sendAudio' : 'sendDocument';
+        // Honesty rule (user 2026-12-02 00:08): the caption carries the
+        // verification evidence — the file was checked on disk and its
+        // exact byte size — never just a bare "done".
+        const verifiedPart = r.verified && typeof r.verified.bytes === 'number'
+          ? ` · ${r.verified.bytes.toLocaleString('en-US')} بایت تاییدشده روی دیسک` : '';
+        const caption = r.title ? `${r.title}${r.year ? ` (${r.year})` : ''} — ${r.source || name}${verifiedPart}` : undefined;
+        await sendTelegramFile(method, chatId, r.out, path.basename(r.out), caption);
+        if (statusMsg) await editHtml(chatId, statusMsg, escapeHtml(caption || `${name}: فایل فرستاده شد.`));
+        return true;
+      }
+      await finish(`${escapeHtml(name)}: ${escapeHtml(r.output || JSON.stringify(r))}`);
       return true;
     }
     default:
@@ -2309,7 +2923,7 @@ async function handleLiveSearch(chatId, userId, query, editMessageId) {
     lines.push(`• <b>${escapeHtml(res.title || '')}</b>${res.snippet ? `\n  ${escapeHtml(res.snippet)}` : ''}\n  ${escapeHtml(res.url || '')}`);
   }
   lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: q }));
 }
 
 // v4 self-healing for live tools: one retry on any failure (the tools
@@ -2349,7 +2963,7 @@ async function handleLiveCurrency(chatId, userId, query, editMessageId) {
     if (r.computed) lines.push(`<i>نرخ ریالی محاسبه‌شده از قیمت دلار است، نه قیمت مستقیم بازار.</i>`);
   }
   lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: query }));
 }
 
 async function handleLiveWeather(chatId, userId, city, editMessageId) {
@@ -2364,7 +2978,7 @@ async function handleLiveWeather(chatId, userId, city, editMessageId) {
     `رطوبت: <code>${r.humidity}٪</code> — باد: <code>${r.windKmh} km/h</code>`,
     `\nمنبع: Open-Meteo — ${live.tehranNow()}`,
   ];
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: city }));
 }
 
 async function handleLiveDollar(chatId, userId, editMessageId) {
@@ -2381,7 +2995,7 @@ async function handleLiveDollar(chatId, userId, editMessageId) {
     `تاریخ: <code>${escapeHtml(r.dateGregorian || '')}</code> (${escapeHtml(r.dateJalali || '')})`,
     `\nمنبع: TGJU — ${live.tehranNow()}`,
   ];
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: 'دلار' }));
 }
 
 // v4.1 — live gold price (TGJU). "طلا چنده" used to reach the AI, which
@@ -2405,7 +3019,7 @@ async function handleLiveGold(chatId, userId, editMessageId) {
   lines.push(`تغییر: <code>${r.changeRial.toLocaleString('en-US')}</code> (${escapeHtml(r.changePct || '')})`);
   lines.push(`تاریخ: <code>${escapeHtml(r.dateGregorian || '')}</code> (${escapeHtml(r.dateJalali || '')})`);
   lines.push(`\nمنبع: TGJU — ${live.tehranNow()}`);
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: 'طلا' }));
 }
 
 async function handleLiveNews(chatId, userId, topic, editMessageId) {
@@ -2419,7 +3033,7 @@ async function handleLiveNews(chatId, userId, topic, editMessageId) {
     lines.push(`• <b>${escapeHtml(res.title || '')}</b>${res.snippet ? `\n  ${escapeHtml(res.snippet)}` : ''}\n  ${escapeHtml(res.url || '')}`);
   }
   lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
-  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+  await answerWith(chatId, lines.join('\n'), editMessageId, contextualKeyboard({ text: lines.join('\n'), userText: topic }));
 }
 
 // --- Knowledge answers -----------------------------------------------------
@@ -2463,6 +3077,132 @@ async function handleDrug(chatId, userId, name) {
   await sendHtml(chatId, { text: lines.join('\n') });
 }
 
+function movieContextKey(chatId, userId) { return `${chatId}:${userId}`; }
+
+async function sendMovieResults(chatId, query, results, note) {
+  const lines = [`<b>▣ سینما — ${escapeHtml(query)}${note ? ` — ${escapeHtml(note)}` : ''}:</b>`];
+  for (const m of results.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(m.title || '')}</b>${m.year ? ` (${m.year})` : ''}${m.rating != null ? ` — ★ ${m.rating} (${m.votes} رای)` : ''}${m.directors && m.directors.length ? ` — کارگردان: ${escapeHtml(m.directors.join('، '))}` : ''}${m.overview ? `\n  ${escapeHtml(m.overview.slice(0, 300))}` : ''}`);
+  }
+  lines.push(`\nمنبع: TMDB — ${live.tehranNow()}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function sendMovieDetails(chatId, d) {
+  const lines = [`<b>▣ ${escapeHtml(d.title || '')}</b>${d.year ? ` (${d.year})` : ''}`];
+  if (d.originalTitle && d.originalTitle !== d.title) lines.push(`نام اصلی: ${escapeHtml(d.originalTitle)}`);
+  if (d.rating != null) lines.push(`امتیاز: ★ ${d.rating} (${d.votes} رای)`);
+  if (d.runtime) lines.push(`مدت: ${d.runtime} دقیقه`);
+  if (d.genres && d.genres.length) lines.push(`ژانر: ${escapeHtml(d.genres.join('، '))}`);
+  if (d.directors && d.directors.length) lines.push(`کارگردان: ${escapeHtml(d.directors.join('، '))}`);
+  if (d.cast && d.cast.length) lines.push(`بازیگران: ${escapeHtml(d.cast.join('، '))}`);
+  if (d.overview) lines.push(`\n${escapeHtml(d.overview.slice(0, 600))}`);
+  lines.push(`\nمنبع: TMDB — ${live.tehranNow()}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+// v6.1 — a follow-up that refines the last movie search refines the
+// STORED results, never a fresh search for the literal words.
+// Returns true when the message was a refinement (handled), false
+// when there is no context or the text is not a refinement at all
+// (the caller then falls through to the normal handling).
+async function applyMovieRefinement(chatId, userId, text) {
+  const key = movieContextKey(chatId, userId);
+  const ctx = lastMovieSearch.get(key);
+  if (!ctx || !ctx.results || !ctx.results.length) return false;
+  const ref = movies.parseRefinement(text);
+  if (!ref) return false;
+
+  if (ref.kind === 'iranian') {
+    let filtered = ctx.results.filter((r) => (r.originalLanguage || '') === 'fa');
+    if (!filtered.length) {
+      // Nothing Iranian on the stored page: re-search the ORIGINAL
+      // query wider and filter there — still no fresh literal search.
+      const r = await knowledge.tmdbSearchMovie(ctx.query, undefined, { limit: 20 });
+      filtered = (r.ok && r.results ? r.results : []).filter((x) => (x.originalLanguage || '') === 'fa');
+    }
+    if (filtered.length) {
+      ctx.results = filtered;
+      await sendMovieResults(chatId, ctx.query, filtered, 'فقط ایرانی‌ها');
+    } else {
+      await sendHtml(chatId, { text: `تو نتایج «${escapeHtml(ctx.query)}» فیلم ایرانی پیدا نشد.` });
+    }
+    return true;
+  }
+
+  if (ref.kind === 'year') {
+    const label = ref.jalali ? `سال ${ref.jalali} (${ref.year} میلادی)` : `سال ${ref.year}`;
+    let filtered = ctx.results.filter((r) => String(r.year || '') === String(ref.year));
+    if (!filtered.length) {
+      // No match on the stored page: re-search the ORIGINAL query
+      // with the year filter (TMDB year= takes the Gregorian year).
+      const r = await knowledge.tmdbSearchMovie(ctx.query, undefined, { limit: 20, year: ref.year });
+      filtered = (r.ok && r.results) ? r.results : [];
+    }
+    if (filtered.length) {
+      ctx.results = filtered;
+      await sendMovieResults(chatId, ctx.query, filtered, label);
+    } else {
+      await sendHtml(chatId, { text: `فیلمی از «${escapeHtml(ctx.query)}» برای ${label} پیدا نشد.` });
+    }
+    return true;
+  }
+
+  if (ref.kind === 'pick') {
+    const item = ctx.results[ref.index];
+    if (!item) {
+      await sendHtml(chatId, { text: 'اون مورد تو لیست نیست؛ شماره‌اش رو بگو (اولی، دومی، …).' });
+      return true;
+    }
+    const d = await knowledge.tmdbDetails('movie', item.id);
+    if (d.ok) await sendMovieDetails(chatId, d);
+    else await sendMovieResults(chatId, ctx.query, [item], '');
+    return true;
+  }
+
+  if (ref.kind === 'director') {
+    // Credits come back in Latin while the user types Persian — resolve
+    // the name through TMDB person search first when the direct match
+    // fails ("کیارستمی" -> "Abbas Kiarostami"). Details are fetched
+    // once per item and tried against both name forms.
+    const details = [];
+    for (const item of ctx.results.slice(0, 5)) {
+      const d = await knowledge.tmdbDetails('movie', item.id);
+      if (d.ok) details.push({ item, d });
+    }
+    let matches = details
+      .filter(({ d }) => movies.matchDirector(d, ref.name))
+      .map(({ item, d }) => ({ ...item, directors: d.directors }));
+    if (!matches.length) {
+      const person = await knowledge.tmdbSearchPerson(ref.name);
+      const latinName = (person.ok && person.results && person.results[0]) ? person.results[0].name : null;
+      if (latinName) {
+        matches = details
+          .filter(({ d }) => movies.matchDirector(d, latinName))
+          .map(({ item, d }) => ({ ...item, directors: d.directors }));
+      }
+    }
+    if (matches.length) {
+      ctx.results = matches;
+      await sendMovieResults(chatId, ctx.query, matches, `کارگردان: ${ref.name}`);
+    } else {
+      await sendHtml(chatId, { text: `تو نتایج «${escapeHtml(ctx.query)}» فیلمی با کارگردانی «${escapeHtml(ref.name)}» پیدا نشد.` });
+    }
+    return true;
+  }
+  return false;
+}
+
+// The specific question that replaces a bare give-up answer while a
+// context is active (task A): it names the context + the user's words.
+function specificQuestionFor(userId, chatId, userText) {
+  const ctx = lastMovieSearch.get(movieContextKey(chatId, userId));
+  if (ctx && ctx.query) return movies.specificQuestion(userText, { kind: 'movie', label: ctx.query });
+  const f = lastFile.get(userId);
+  if (f && f.name) return movies.specificQuestion(userText, { kind: 'file', label: f.name });
+  return null;
+}
+
 async function handleMovie(chatId, userId, query) {
   const q = (query || '').trim();
   if (!q) { await sendHtml(chatId, { text: 'نام فیلم یا سریال را بنویس؛ مثلاً «/movie Inception».' }); return; }
@@ -2478,32 +3218,123 @@ async function handleMovie(chatId, userId, query) {
     await sendHtml(chatId, { text: lines.join('\n') });
     return;
   }
+  // v6.1: a follow-up refining the previous search ("فیلم ایرانیه"،
+  // "مال سال ۱۳۵۶"، "اون") refines the STORED results — never a fresh
+  // search for the literal words.
+  if (await applyMovieRefinement(chatId, userId, q)) return;
   const r = await knowledge.tmdbSearchMovie(q);
   if (!r.ok || !r.results || !r.results.length) {
     await sendHtml(chatId, { text: `چیزی پیدا نشد: ${escapeHtml(r.error || '')}` });
     return;
   }
-  const lines = [`<b>▣ سینما — ${escapeHtml(q)}:</b>`];
-  for (const m of r.results.slice(0, 5)) {
-    lines.push(`• <b>${escapeHtml(m.title || '')}</b>${m.year ? ` (${m.year})` : ''}${m.rating != null ? ` — ★ ${m.rating} (${m.votes} رای)` : ''}${m.overview ? `\n  ${escapeHtml(m.overview.slice(0, 300))}` : ''}`);
-  }
-  lines.push(`\nمنبع: TMDB — ${live.tehranNow()}`);
-  await sendHtml(chatId, { text: lines.join('\n') });
+  lastMovieSearch.set(movieContextKey(chatId, userId), { query: q, results: r.results, at: Date.now() });
+  await sendMovieResults(chatId, q, r.results, '');
 }
 
+// v6.1: header from the result kind (scores worker): live ->
+// نتیجه‌ی زنده, next -> بازی بعدی, last -> آخرین بازی; mixed -> one
+// section per team, each with its own kind header. League boards
+// (no kind) keep the old 'نتیجه‌ی زنده' header.
+const SCORE_KIND_HEADER = { live: 'نتیجه‌ی زنده', next: 'بازی بعدی', last: 'آخرین بازی' };
+function scoreKindHeader(kind, note) {
+  if (kind && SCORE_KIND_HEADER[kind]) return SCORE_KIND_HEADER[kind];
+  if (note) return note;
+  return 'نتیجه‌ی زنده';
+}
+function scoreMatchLine(m) {
+  return `• ${escapeHtml(m.home || '')} ${m.homeScore != null ? m.homeScore : '-'} : ${m.awayScore != null ? m.awayScore : '-'} ${escapeHtml(m.away || '')}${m.status ? ` (${escapeHtml(m.status)})` : ''}`;
+}
+
+// v6.1 gate item 10(b) — live status for /scores: ESPN takes ~10-15 s
+// per request from the VM, so the user stared at silence. Same reusable
+// live-status pattern as /download and /image (live-status.js): one
+// status message, edited in place with elapsed seconds + a real Stop
+// button; the result (or the honest failure) edits THAT message, never
+// a second permanent message. The edit transport is editHtml (not
+// editTaskMessage) so the final scores keep their HTML formatting. A
+// stopped fetch delivers nothing. If the status message itself could
+// not be sent, fall back to the old plain sendHtml reply.
 async function handleScores(chatId, userId, league) {
-  const r = await knowledge.liveScores(undefined, { league: league || 'eng.1' });
-  const failedNote = (r.failed && r.failed.length) ? `\nمنبع‌های ناموفق: ${escapeHtml(r.failed.join('؛ '))}` : '';
-  if (!r.ok || !r.matches || !r.matches.length) {
-    await sendHtml(chatId, { text: `نتیجه‌ی زنده‌ای نیست: ${escapeHtml(r.error || '')}${failedNote}` });
+  if (runningTasks.has(userId)) {
+    await sendHtml(chatId, { text: 'یک کار در حال اجراست؛ اول آن را با /cancel لغو کن.' });
     return;
   }
-  const lines = ['<b>⚽ نتیجه‌ی زنده:</b>'];
-  for (const m of r.matches.slice(0, 10)) {
-    lines.push(`• ${escapeHtml(m.home || '')} ${m.homeScore != null ? m.homeScore : '-'} : ${m.awayScore != null ? m.awayScore : '-'} ${escapeHtml(m.away || '')}${m.status ? ` (${escapeHtml(m.status)})` : ''}`);
+  // NOTE: the handle is named statusTask, not `live` — server.js has a
+  // module-level `live` (require('./live')) and handleScores still needs
+  // live.tehranNow() for the source line below.
+  const statusTask = liveStatus.startLiveTask({
+    send: async (text, replyMarkup) => tg('sendMessage', { chat_id: chatId, text, reply_markup: replyMarkup }),
+    edit: async (messageId, text, replyMarkup) => { await editHtml(chatId, messageId, text, replyMarkup); },
+  }, { id: `t${Date.now()}-${++taskCounter}`, chatId, userId, label: '⚽ نتایج زنده', phase: 'searching', detail: String(league || '').trim().slice(0, 60) });
+  runningTasks.set(userId, statusTask.task);
+  await statusTask.ready;
+  const r = await knowledge.liveScores(scoresFetchImpl(), { league: league || 'eng.1' });
+  runningTasks.delete(userId);
+  if (statusTask.cancelled) return; // stopped: status already edited to the stopped line; deliver nothing
+  const failedNote = (r.failed && r.failed.length) ? `\nمنبع‌های ناموفق: ${escapeHtml(r.failed.join('؛ '))}` : '';
+  let text;
+  if (!r.ok || !r.matches || !r.matches.length) {
+    text = `نتیجه‌ی زنده‌ای نیست: ${escapeHtml(r.error || '')}${failedNote}`;
+  } else {
+    const lines = [];
+    const teamOf = (m, t) => String(m.homeId || '') === String(t.id) || String(m.awayId || '') === String(t.id)
+      || (t.name && (m.home === t.name || m.away === t.name));
+    if (r.kind === 'mixed' && Array.isArray(r.teams) && r.teams.length > 1) {
+      for (const t of r.teams) {
+        const tm = r.matches.filter((m) => teamOf(m, t));
+        if (!tm.length) continue;
+        lines.push(`<b>⚽ ${escapeHtml(t.name || '')} — ${scoreKindHeader(t.kind)}:</b>`);
+        for (const m of tm.slice(0, 5)) lines.push(scoreMatchLine(m));
+      }
+      if (!lines.length) {
+        lines.push(`<b>⚽ ${scoreKindHeader(r.kind, r.note)}:</b>`);
+        for (const m of r.matches.slice(0, 10)) lines.push(scoreMatchLine(m));
+      }
+    } else {
+      const teamName = Array.isArray(r.teams) && r.teams.length === 1 && r.teams[0].name
+        ? `${escapeHtml(r.teams[0].name)} — ` : '';
+      lines.push(`<b>⚽ ${teamName}${scoreKindHeader(r.kind, r.note)}:</b>`);
+      for (const m of r.matches.slice(0, 10)) lines.push(scoreMatchLine(m));
+    }
+    lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}${failedNote}`);
+    text = lines.join('\n');
   }
-  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}${failedNote}`);
-  await sendHtml(chatId, { text: lines.join('\n') });
+  if (statusTask.messageId) await statusTask.finish(text);
+  else await sendHtml(chatId, { text });
+}
+
+// Test-only scores fetch (gated by mocks.js: SCORES_MOCK=slow|fail +
+// MINI_HERMES_TEST_MOCKS=1, like every other test mock): replays the
+// real chain — FotMob 404, SofaScore 403 — then a canned ESPN board
+// ('slow': a live Coventry 0-0 Ipswich, same shape as the stub
+// fixtures in test/v6.1-scores.js; 'fail': ESPN 500) after
+// SCORES_MOCK_DELAY_MS (default 3000), so the harness test can prove
+// the status message appears BEFORE the slow ESPN call returns. Never
+// active in production: mockOn() is false without the flag.
+function scoresFetchImpl() {
+  if (!mocks.mockOn('SCORES_MOCK', 'slow') && !mocks.mockOn('SCORES_MOCK', 'fail')) return undefined;
+  const mode = process.env.SCORES_MOCK;
+  const delayMs = Number(process.env.SCORES_MOCK_DELAY_MS || 3000);
+  const json200 = (body) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const httpFail = (status) => ({ ok: false, status, text: async () => '' });
+  return async (url) => {
+    const u = String(url);
+    if (u.includes('fotmob')) return httpFail(404);
+    if (u.includes('sofascore')) return httpFail(403);
+    if (u.includes('scoreboard')) {
+      await new Promise((res) => setTimeout(res, delayMs));
+      if (mode === 'fail') return httpFail(500);
+      return json200({ leagues: [{ name: 'English Premier League' }], events: [{
+        date: '2026-12-01T20:00Z', name: 'Coventry City vs Ipswich Town',
+        status: { type: { state: 'in', detail: "4'", shortDetail: "4'" } },
+        competitions: [{ competitors: [
+          { homeAway: 'home', team: { id: '388', displayName: 'Coventry City' }, score: '0' },
+          { homeAway: 'away', team: { id: '373', displayName: 'Ipswich Town' }, score: '0' },
+        ] }],
+      }] });
+    }
+    return httpFail(404);
+  };
 }
 
 async function handleRadio(chatId, userId, query) {
@@ -2579,6 +3410,10 @@ const browserSessions = new Map(); // userId -> { session, chatId, photoMessageI
 const awaitingBrowserUrl = new Set(); // userIds waiting to send a URL
 const awaitingWeatherCity = new Set(); // v4: weather button asked for a city
 const awaitingCurrency = new Set(); // v4: currency button asked for a currency
+// Batch K port: a tapped skill waits for the user's next message —
+// that message IS the skill's input (Vega mode activation). A slash
+// command cancels it, like every other pending prompt.
+const pendingSkill = new Map(); // userId -> { name, category, chatId }
 
 function browserStatusCaption(s) {
   return `▣ مرورگر — ${s.url || ''}\n${s.lastAction || ''}\n«ادامه بده» را بزن یا دستور بده (مثلاً «کلیک کن»، «پر کن»، «برو به ...»).`;
@@ -2863,7 +3698,10 @@ function streamStatusText(ctrl, chatId) {
   const lines = [`<b>► پخش گروهی:</b> ${s === 'playing' ? 'در حال پخش' : s === 'paused' ? 'متوقف موقت' : liveRtmp ? 'پخش زنده‌ی RTMP فعال است' : 'فعال نیست'}`];
   if (cur) lines.push(`فایل: <code>${escapeHtml(cur.title || cur.file)}</code>`);
   if (ctrl.queue.length) lines.push(`صف: ${ctrl.queue.length} مورد`);
-  if (!ctrl.loggedIn) lines.push(UI_TEXT.userbotNotLoggedIn);
+  // v6.1 RTMP fix: the "یوزربات وارد نشده" line belongs to the
+  // voice-chat path ONLY. When an RTMP push is live the panel must
+  // never blame the userbot — RTMP needs no login at all.
+  if (!ctrl.loggedIn && !liveRtmp) lines.push(UI_TEXT.userbotNotLoggedIn);
   if (chatId !== undefined) lines.push(rtmpPanelLine(chatId));
   return lines.join('\n');
 }
@@ -2919,34 +3757,25 @@ async function handleDocCommand(chatId, userId, args) {
   const kind = (parts[0] || '').toLowerCase();
   if (!['docx', 'xlsx', 'pptx', 'pdf'].includes(kind)) {
     await sendHtml(chatId, { text: 'قالب را بگو: docx ، xlsx ، pptx یا pdf — مثلاً «/doc docx گزارش».' });
-    return;
+    return { ok: false, error: 'قالب سند مشخص نشد.' };
   }
   const title = parts.slice(1).join(' ') || 'سند';
-  const outPath = path.join(os.tmpdir(), `mini-hermes-doc-${Date.now()}.${kind}`);
-  const r = await docs.createDoc(kind, outPath, title, []);
+  const r = await runDocBuild({ kind: 'doc-build', userId, chatId, messageId: 0, prompt: `${kind} ${title}`, genre: null, title });
   if (!r.ok) {
     await sendHtml(chatId, { text: `سند ساخته نشد: ${escapeHtml(r.error || '')}` });
-    return;
   }
-  await sendTelegramFile('sendDocument', chatId, outPath, `${title}.${kind}`,
-    `سند ساخته شد: ${kind} — ${r.paragraphs || r.rows || r.slides || r.pages || ''} مورد — ${r.verified ? r.verified.bytes : ''} بایت`);
-  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return r;
 }
 
 async function handleGameCommand(chatId, userId, args) {
   const raw = ((args || '').trim().split(/\s+/)[0] || 'runner').toLowerCase();
   const genre = games.normalizeGenre ? games.normalizeGenre(raw) : raw;
   const title = genre === 'backgammon' ? 'تخته‌نرد' : `بازی ${genre}`;
-  const outPath = path.join(os.tmpdir(), `mini-hermes-game-${Date.now()}.html`);
-  fs.writeFileSync(outPath, games.buildGame(genre, title), 'utf8');
-  const v = await games.verifyGame(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
-  if (!v.ok) {
-    await sendHtml(chatId, { text: `بازی ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
-    return;
+  const r = await buildAndSendGame(chatId, userId, { genre, title, prompt: args });
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `بازی ساخته شد ولی تایید نشد: ${escapeHtml(r.error || '')}` });
   }
-  await sendTelegramFile('sendDocument', chatId, outPath, `${title}.html`,
-    `بازی ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. (${genre})`);
-  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return r;
 }
 
 async function handleSiteCommand(chatId, userId, args) {
@@ -2980,16 +3809,11 @@ async function handleSiteCommand(chatId, userId, args) {
   }
   const kind = ((args || '').trim().split(/\s+/)[0] || 'landing').toLowerCase();
   const title = (args || '').trim().split(/\s+/).slice(1).join(' ') || 'سایت من';
-  const outPath = path.join(os.tmpdir(), `mini-hermes-site-${Date.now()}.html`);
-  fs.writeFileSync(outPath, dev.buildSite(title, kind), 'utf8');
-  const v = await dev.verifySite(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
-  if (!v.ok) {
-    await sendHtml(chatId, { text: `سایت ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
-    return;
+  const r = await runSiteBuild({ kind: 'site-build', userId, chatId, messageId: 0, prompt: `سایت بساز ${kind} ${title}`, genre: null, title });
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `سایت ساخته شد ولی تایید نشد: ${escapeHtml(r.error || '')}` });
   }
-  await sendTelegramFile('sendDocument', chatId, outPath, 'index.html',
-    'سایت ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. دیپلوی فقط با تایید صریح تو.');
-  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+  return r;
 }
 
 async function handleBotCommand(chatId, userId, args) {
@@ -3086,7 +3910,108 @@ async function handleUserbotCommand(chatId, userId, args) {
     });
     return;
   }
-  await sendHtml(chatId, { text: lines.join('\n') });
+  // v6.3 — telegram-mcp sidecar: read-only entries from the /userbot
+  // panel, only when logged in. The sidecar itself stays localhost-only.
+  lines.push('سایدکار تلگرام (MCP): با /mcp کار می‌کند — گفت‌وگوها، تاریخچه، اطلاعات چت، پیام و دکمه.');
+  await sendHtml(chatId, {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: [[btn('▣ وضعیت سایدکار', 'mcp:status'), btn('▣ گفت‌وگوها', 'mcp:dialogs')]] },
+  });
+}
+
+// v6.3 — /mcp command: act as the logged-in user account through the
+// telegram-mcp sidecar (userbot/mcp.py on 127.0.0.1:8765). Subcommands:
+//   /mcp | /mcp status        sidecar up? + tool list
+//   /mcp dialogs              list dialogs + folders
+//   /mcp history <chat> [n]   recent messages of a chat
+//   /mcp info <chat>          channel/group/user info
+//   /mcp send <chat> <text>   send a message as the account
+//   /mcp click <chat> <msg> <button>  press an inline button (index or text)
+// Without a logged-in session every subcommand answers honestly that
+// the userbot is not logged in — nothing is ever faked.
+async function handleMcpCommand(chatId, userId, args) {
+  const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] || 'status').toLowerCase();
+  if (sub === 'status') {
+    const st = await mcpBridge.status();
+    if (!st.up) {
+      await sendHtml(chatId, { text: `سایدکار تلگرام روشن نیست.\n${escapeHtml(st.reason || '')}` });
+      return;
+    }
+    await sendHtml(chatId, { text: `سایدکار تلگرام روشن است (127.0.0.1:8765).\nابزارها: ${escapeHtml((st.tools || []).join(', ') || '—')}\n\n/mcp dialogs — گفت‌وگوها و پوشه‌ها\n/mcp history <چت> [تعداد] — پیام‌های اخیر یک چت\n/mcp info <چت> — اطلاعات کانال/گروه/کاربر\n/mcp send <چت> <متن> — پیام به‌عنوان حساب کاربری\n/mcp click <چت> <شماره پیام> <دکمه> — زدن دکمه‌ی شیشه‌ای` });
+    return;
+  }
+  if (sub === 'dialogs') {
+    const r = await mcpBridge.listDialogs(20);
+    if (!r.ok) { await sendHtml(chatId, { text: `گفت‌وگوها خوانده نشد: ${escapeHtml(r.error || '')}` }); return; }
+    const lines = ['<b>گفت‌وگوها:</b>'];
+    for (const d of (r.dialogs || []).slice(0, 20)) {
+      lines.push(`• ${escapeHtml(d.name || '')} (${d.id})${d.unread_count ? ` — ${d.unread_count} خوانده‌نشده` : ''}`);
+    }
+    if ((r.folders || []).length) {
+      lines.push('', '<b>پوشه‌ها:</b>');
+      for (const f of r.folders) lines.push(`• ${escapeHtml(f.title || '')} — ${f.dialog_count} گفت‌وگو`);
+    }
+    if (!lines.length) lines.push('گفت‌وگویی نیست.');
+    await sendHtml(chatId, { text: lines.join('\n') });
+    return;
+  }
+  if (sub === 'history') {
+    const chat = parts[1];
+    if (!chat) { await sendHtml(chatId, { text: 'چت را بگو؛ مثلاً «/mcp history @FamilyNight 10».' }); return; }
+    const n = Math.max(1, Math.min(Number(parts[2]) || 10, 50));
+    const r = await mcpBridge.readHistory(chat, n);
+    if (!r.ok) { await sendHtml(chatId, { text: `تاریخچه خوانده نشد: ${escapeHtml(r.error || '')}` }); return; }
+    const lines = [`<b>پیام‌های اخیر ${escapeHtml(String(chat))}:</b>`];
+    for (const m of (r.messages || [])) {
+      lines.push(`• #${m.id}${m.date ? ` — ${escapeHtml(m.date.slice(0, 19).replace('T', ' '))}` : ''}${m.has_buttons ? ' — دکمه دارد' : ''}\n${escapeHtml((m.text || '').slice(0, 300))}`);
+    }
+    if (!(r.messages || []).length) lines.push('پیامی نیست.');
+    await sendHtml(chatId, { text: lines.join('\n') });
+    return;
+  }
+  if (sub === 'info') {
+    const chat = parts[1];
+    if (!chat) { await sendHtml(chatId, { text: 'چت را بگو؛ مثلاً «/mcp info @FamilyNight».' }); return; }
+    const r = await mcpBridge.getChatInfo(chat);
+    if (!r.ok) { await sendHtml(chatId, { text: `اطلاعات چت خوانده نشد: ${escapeHtml(r.error || '')}` }); return; }
+    const c = r.chat || {};
+    await sendHtml(chatId, { text: `<b>${escapeHtml(c.title || '')}</b>\nشناسه: ${c.id}\nنوع: ${escapeHtml(c.type || '')}${c.username ? `\nنام کاربری: @${escapeHtml(c.username)}` : ''}${c.participants_count != null ? `\nاعضا: ${c.participants_count}` : ''}${c.about ? `\n${escapeHtml(c.about)}` : ''}` });
+    return;
+  }
+  if (sub === 'send') {
+    const chat = parts[1];
+    const text = parts.slice(2).join(' ');
+    if (!chat || !text) { await sendHtml(chatId, { text: 'چت و متن را بگو؛ مثلاً «/mcp send @FamilyNight سلام».' }); return; }
+    const r = await mcpBridge.sendMessage(chat, text);
+    await sendHtml(chatId, { text: r.ok ? `پیام به‌عنوان حساب کاربری فرستاده شد (شماره پیام: ${r.message_id}).` : `پیام فرستاده نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  if (sub === 'click') {
+    const chat = parts[1];
+    const mid = Number(parts[2]);
+    const button = parts[3];
+    if (!chat || !mid || button === undefined) { await sendHtml(chatId, { text: 'چت، شماره پیام و دکمه را بگو؛ مثلاً «/mcp click @FamilyNight 123 0» (شماره دکمه) یا «/mcp click @FamilyNight 123 تایید».' }); return; }
+    const btnArg = /^\d+$/.test(button) ? Number(button) : parts.slice(3).join(' ');
+    const r = await mcpBridge.clickButton(chat, mid, btnArg);
+    if (!r.ok) {
+      // Proof of what actually exists: list the message's real buttons.
+      const avail = Array.isArray(r.available) && r.available.length
+        ? `\nدکمه‌های این پیام: ${r.available.map((b) => `«${escapeHtml(String(b))}»`).join('، ')}`
+        : '\nاین پیام هیچ دکمه‌ای ندارد.';
+      await sendHtml(chatId, { text: `دکمه زده نشد: ${escapeHtml(r.error || '')}${avail}` });
+      return;
+    }
+    // Verified outcome with proof: the button's own text + what the
+    // press returned (the bot's answer toast/alert, or the URL).
+    const proof = r.proof || {};
+    const proofText = proof.kind === 'url' ? `\nباز شد: ${escapeHtml(proof.url || '')}`
+      : proof.kind === 'callback' && proof.answer ? `\nجواب بات: ${escapeHtml(proof.answer)}${proof.alert ? ' (هشدار)' : ''}`
+      : '';
+    await sendHtml(chatId, { text: `دکمه «${escapeHtml(String(r.button_text ?? btnArg))}» روی پیام #${mid} زده شد.${proofText}` });
+    return;
+  }
+  await sendHtml(chatId, { text: 'دستور ناشناخته. /mcp status | dialogs | history | info | send | click' });
 }
 
 // v4 — in-chat userbot login: phone -> SMS code -> 2FA password.
@@ -3227,9 +4152,31 @@ async function handleDownloadCommand(chatId, userId, args) {
   }
   const audioOnly = /صدا|صوتی|\.mp3\b/i.test(args || '');
   const outDir = path.join(os.tmpdir(), `mini-hermes-dl-${Date.now()}`);
+  // Umbrella 00:12 — live status: one status message, edited in place,
+  // with a real Stop button. yt-dlp has no abort signal, so a stop
+  // marks the task cancelled and the finished file is dropped + cleaned
+  // (nothing is delivered after a stop). Per-user guard like skill runs.
+  if (runningTasks.has(userId)) {
+    await sendHtml(chatId, { text: 'یک کار در حال اجراست؛ اول آن را با /cancel لغو کن.' });
+    return;
+  }
+  let host = '';
+  try { host = new URL(url).hostname; } catch { host = ''; }
+  const live = liveStatus.startLiveTask({
+    send: async (text, replyMarkup) => tg('sendMessage', { chat_id: chatId, text, reply_markup: replyMarkup }),
+    edit: async (messageId, text, replyMarkup) => { await editTaskMessage({ chatId, messageId }, text, replyMarkup); },
+  }, { id: `t${Date.now()}-${++taskCounter}`, chatId, userId, label: 'دانلود', phase: 'downloading', detail: host });
+  runningTasks.set(userId, live.task);
+  await live.ready;
   const r = await media.downloadMedia(url, outDir, { audioOnly });
+  runningTasks.delete(userId);
+  if (live.cancelled) {
+    try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return;
+  }
   if (!r.ok) {
-    await sendHtml(chatId, { text: `دانلود نشد: ${escapeHtml(r.error || '')}` });
+    await live.finish(`دانلود نشد: ${escapeHtml(r.error || '')}`);
+    try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
     return;
   }
   const file = r.out;
@@ -3240,6 +4187,7 @@ async function handleDownloadCommand(chatId, userId, args) {
   const dur = r.info && r.info.duration_sec ? ` — ${Math.round(r.info.duration_sec)} ثانیه` : '';
   const size = r.info && r.info.size_bytes ? `${r.info.size_bytes} بایت` : 'حجم نامشخص';
   await sendTelegramFile(method, chatId, file, name, `دانلود شد: ${name} — ${size}${dur}`);
+  await live.finish(`دانلود شد: ${name} — ${size}${dur}`);
   try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
@@ -3250,13 +4198,32 @@ async function handleImageCommand(chatId, userId, args) {
     return;
   }
   const outPath = path.join(os.tmpdir(), `mini-hermes-img-${Date.now()}.jpg`);
+  // Umbrella 00:12 — live status, same pattern as /download: one status
+  // message edited in place with a real Stop button; a stopped
+  // generation delivers nothing (the file is dropped + cleaned).
+  if (runningTasks.has(userId)) {
+    await sendHtml(chatId, { text: 'یک کار در حال اجراست؛ اول آن را با /cancel لغو کن.' });
+    return;
+  }
+  const live = liveStatus.startLiveTask({
+    send: async (text, replyMarkup) => tg('sendMessage', { chat_id: chatId, text, reply_markup: replyMarkup }),
+    edit: async (messageId, text, replyMarkup) => { await editTaskMessage({ chatId, messageId }, text, replyMarkup); },
+  }, { id: `t${Date.now()}-${++taskCounter}`, chatId, userId, label: 'ساخت عکس', phase: 'generating', detail: prompt.slice(0, 60) });
+  runningTasks.set(userId, live.task);
+  await live.ready;
   const r = await media.generateImage(prompt, outPath);
+  runningTasks.delete(userId);
+  if (live.cancelled) {
+    try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+    return;
+  }
   if (!r.ok) {
-    await sendHtml(chatId, { text: `ساخت عکس نشد: ${escapeHtml(r.error || '')}` });
+    await live.finish(`ساخت عکس نشد: ${escapeHtml(r.error || '')}`);
     return;
   }
   await sendTelegramFile('sendPhoto', chatId, outPath, 'image.jpg',
     `عکس ساخته شد: «${prompt}» — ${r.verified.bytes} بایت (Pollinations، بدون کلید).`);
+  await live.finish(`عکس ساخته شد: «${prompt}» — ${r.verified.bytes} بایت.`);
   try { fs.unlinkSync(outPath); } catch { /* ignore */ }
 }
 
@@ -3490,6 +4457,37 @@ async function handleWhoisCommand(chatId, userId, args) {
 // Callback queries (inline buttons)
 // ---------------------------------------------------------------------------
 
+// Generic gate executor (approval gate 2026-12-02 00:20): re-run the
+// recorded skill with confirmed:true — one approval = one run, via
+// runSkillLive (live status + real Stop included). Delivery is the
+// /skill rule: a produced file is SENT, else the card is edited in
+// place with the result or the honest error. Shared by the تایید
+// button branch and the "تایید" text branch in handleTrigger.
+async function executeConfirmedSkill(p) {
+  const live = await runSkillLive(p.chatId, p.userId, p.skillName, { ...(p.skillArgs || {}), confirmed: true });
+  if (!live || live.cancelled) return;
+  const { r: r2, statusMsg: statusMsg2 } = live;
+  const finish2 = async (text) => {
+    if (statusMsg2) await editHtml(p.chatId, statusMsg2, text);
+    else await editHtml(p.chatId, p.messageId, text);
+  };
+  if (!r2.ok) {
+    await finish2(`مهارت «${escapeHtml(p.skillName)}» خطا داد: ${escapeHtml(r2.error || '')}`);
+    return;
+  }
+  if (typeof r2.out === 'string' && fs.existsSync(r2.out)) {
+    const ext2 = (r2.out.split('.').pop() || '').toLowerCase();
+    const method2 = ext2 === 'jpg' || ext2 === 'jpeg' || ext2 === 'png' ? 'sendPhoto'
+      : ext2 === 'mp4' || ext2 === 'mov' ? 'sendVideo'
+      : ext2 === 'mp3' ? 'sendAudio' : 'sendDocument';
+    const caption2 = `${p.skillName}: فایل فرستاده شد.`;
+    await sendTelegramFile(method2, p.chatId, r2.out, path.basename(r2.out), caption2);
+    await finish2(escapeHtml(caption2));
+    return;
+  }
+  await finish2(`${escapeHtml(p.skillName)}: ${escapeHtml(r2.output || JSON.stringify(r2))}`);
+}
+
 const seenCallbacks = new Set();
 
 async function handleCallbackQuery(cb) {
@@ -3582,11 +4580,45 @@ async function handleCallbackQuery(cb) {
     if (key === 'new') {
       clearUserContext(userId);
       lastFile.delete(userId);
+      lastGame.delete(userId);
+      for (const k of [...lastMovieSearch.keys()]) if (k.endsWith(`:${userId}`)) lastMovieSearch.delete(k);
       pendingGif.delete(userId);
       await editHtml(chatId, msg.message_id, UI_TEXT.newChatDone, mainMenuKeyboard());
       return;
     }
+    if (key === 'cat') {
+      // Batch K port: skill category submenu (menu:cat:<key>).
+      const catKey = parts[2] || '';
+      await showPanel(chatId, msg.message_id, `cat:${catKey}:0`, userId);
+      return;
+    }
     await showPanel(chatId, msg.message_id, key, userId);
+    return;
+  }
+  // Batch K port — grouped help sections (help:sec:<key>): edit the
+  // same panel to that section's commands only.
+  if (parts[0] === 'help' && parts[1] === 'sec') {
+    await showPanel(chatId, msg.message_id, `helpsec:${parts[2] || ''}`, userId);
+    return;
+  }
+  // Batch K port — category pagination (pg:<cat>:<n>): edit the same
+  // panel to that page of the category.
+  if (parts[0] === 'pg') {
+    await showPanel(chatId, msg.message_id, `cat:${parts[1] || ''}:${Number(parts[2]) || 0}`, userId);
+    return;
+  }
+  // Batch K port — skill tap (sk:<name>): Vega idea-2 mode activation
+  // as its own message (skill ready + name + exactly what to send
+  // next), then the skill waits for the next message as its input.
+  // The callback was already answered above, before this slow work.
+  if (parts[0] === 'sk') {
+    const name = parts.slice(1).join(':');
+    const entry = SKILLS.list.find((s) => s.name === name);
+    if (!entry) return;
+    const cat = presentation.CATEGORIES.find((c) => c.skills.includes(name));
+    const act = presentation.skillActivationText(name, entry.description, cat ? cat.key : null);
+    pendingSkill.set(userId, { name, category: cat ? cat.key : null, chatId });
+    await sendHtml(chatId, { text: act.text });
     return;
   }
   // Live one-tap actions: dollar / weather / news — edit the panel.
@@ -3669,6 +4701,34 @@ async function handleCallbackQuery(cb) {
     }
     return;
   }
+  // v6.3 — telegram-mcp sidecar: read-only entries from the /userbot panel.
+  if (parts[0] === 'mcp') {
+    if (parts[1] === 'status') {
+      const st = await mcpBridge.status();
+      await editHtml(chatId, msg.message_id,
+        st.up ? `سایدکار تلگرام روشن است (127.0.0.1:8765).\nابزارها: ${escapeHtml((st.tools || []).join(', ') || '—')}` : `سایدکار تلگرام روشن نیست.\n${escapeHtml(st.reason || '')}`,
+        backHomeKeyboard());
+      return;
+    }
+    if (parts[1] === 'dialogs') {
+      const r = await mcpBridge.listDialogs(20);
+      if (!r.ok) {
+        await editHtml(chatId, msg.message_id, `گفت‌وگوها خوانده نشد: ${escapeHtml(r.error || '')}`, backHomeKeyboard());
+        return;
+      }
+      const lines = ['<b>گفت‌وگوها:</b>'];
+      for (const d of (r.dialogs || []).slice(0, 20)) {
+        lines.push(`• ${escapeHtml(d.name || '')} (${d.id})${d.unread_count ? ` — ${d.unread_count} خوانده‌نشده` : ''}`);
+      }
+      if ((r.folders || []).length) {
+        lines.push('', '<b>پوشه‌ها:</b>');
+        for (const f of r.folders) lines.push(`• ${escapeHtml(f.title || '')} — ${f.dialog_count} گفت‌وگو`);
+      }
+      await editHtml(chatId, msg.message_id, lines.join('\n'), backHomeKeyboard());
+      return;
+    }
+    return;
+  }
   // Stream controls (group panel): start / pause / resume / stop / queue.
   if (parts[0] === 'stream') {
     const ctrl = streamControllerFor(chatId);
@@ -3735,6 +4795,22 @@ async function handleCallbackQuery(cb) {
     await editHtml(chatId, msg.message_id, UI_TEXT.terminalHint, backHomeKeyboard());
     return;
   }
+  // Batch K port — smart pick (model:smart:best|fastest|cheapest):
+  // pick live from the probe + measured latencies, set it, say the
+  // pick + why in one line.
+  if (parts[0] === 'model' && parts[1] === 'smart') {
+    const kind = parts[2];
+    if (!['best', 'fastest', 'cheapest'].includes(kind)) return;
+    const r = applySmartPick(userId, kind);
+    if (!r.ok) {
+      await editHtml(chatId, msg.message_id, r.error, modelPickerKeyboard(userModel(userId)));
+      return;
+    }
+    await editHtml(chatId, msg.message_id,
+      `${r.text}\n<i>قبلاً:</i> <s>${escapeHtml(modelLabel(r.old))}</s>`,
+      modelPickerKeyboard(r.model));
+    return;
+  }
   if (parts[0] === 'model' && parts[1] === 'set') {
     const wanted = parts.slice(2).join(':');
     const known = UI_TEXT.models.some((m) => m.id === wanted) || wanted === GEMINI_MODEL;
@@ -3761,6 +4837,14 @@ async function handleCallbackQuery(cb) {
     if (!p) return; // already handled or expired
     if (p.userId !== userId) return; // only the asker may confirm
     if (parts[2] === 'edit') {
+      if (p.kind === 'secret-store') {
+        // Editing a label would mismatch the transient hold keyed by
+        // the old label — treat edit as cancel and drop the hold.
+        dmCredentials.cancelStore({ userId: p.userId, label: p.label || p.detail });
+        pendingActions.delete(parts[1]);
+        await editHtml(p.chatId, p.messageId, UI_TEXT.cancelled);
+        return;
+      }
       // Edit: ask for the corrected text; the next message replaces
       // the pending detail and the card is re-issued.
       awaitingEdit.set(userId, parts[1]);
@@ -3771,6 +4855,7 @@ async function handleCallbackQuery(cb) {
     }
     pendingActions.delete(parts[1]);
     if (parts[2] === 'no') {
+      if (p.kind === 'secret-store') dmCredentials.cancelStore({ userId: p.userId, label: p.label || p.detail });
       await editHtml(p.chatId, p.messageId, UI_TEXT.cancelled);
       return;
     }
@@ -3786,6 +4871,36 @@ async function handleCallbackQuery(cb) {
     if (p.kind === 'clear-memory') {
       clearUserContext(p.userId);
       await editHtml(p.chatId, p.messageId, `${UI_TEXT.done}\nحافظه‌ی گفت‌وگوی تو پاک شد.`);
+      return;
+    }
+    if (p.kind === 'file-delete') {
+      // The path IS the detail, so card Edit stays in sync with the
+      // target it deletes (the edit flow only rewrites p.detail).
+      // deleteServerFile re-resolves inside the allowlisted root, so a
+      // tampered callback cannot escape it.
+      const del = skillsMod.deleteServerFile(p.detail, true);
+      await editHtml(p.chatId, p.messageId,
+        del.ok ? `حذف شد: <code>${escapeHtml(del.path)}</code> — ${del.size} بایت.` : `حذف نشد: ${escapeHtml(del.error || '')}`);
+      return;
+    }
+    if (p.kind === 'secret-store') {
+      // Gated credential store: the value was held transiently since
+      // paste; only this تایید writes it durably (label-only reply).
+      // The label lives in p.label (extra); p.detail is the card text.
+      const done = dmCredentials.confirmStore({ userId: p.userId, label: p.label || p.detail });
+      await editHtml(p.chatId, p.messageId,
+        done.ok ? escapeHtml(done.note || 'ذخیره شد.') : `ذخیره نشد: ${escapeHtml(done.error || '')}`);
+      return;
+    }
+    if (p.kind === 'skill-confirm') {
+      await executeConfirmedSkill(p);
+      return;
+    }
+    if (p.kind === 'game-build' || p.kind === 'site-build' || p.kind === 'doc-build') {
+      // v6.1 single-confirm: the pending action was already deleted
+      // above (one approval consumes it) — run the REAL build now.
+      await executeProposalBuild(p);
+      return;
     }
     return;
   }
@@ -3816,30 +4931,58 @@ async function handleCallbackQuery(cb) {
 // errors AND model fallback: the stronger default model first; if it
 // fails on all keys (rate-limit/auth), fall back to the lite lane
 // (GEMINI_FALLBACK_MODEL). The fallback is a lane, not a silent stay.
-async function geminiStreamBody(messages, signal, model) {
+// v6.1 latency bound (user verdict: 18–28 s "connecting" hangs):
+// the brain answers fast from a live model or fails fast with a plain
+// message — never a long "connecting" silence. The lane order follows
+// the latest probe verdict (probed-live primary first); the budget is
+// the probed primary (both keys on 429/401 only) + ONE fallback
+// model, then fail fast. The caller re-probes in the background, so
+// the next call uses a live primary instead of hanging again.
+const FIRST_BYTE_MS = 8000;
+const CALL_BUDGET_MS = 15000;
+const MAX_CALL_ATTEMPTS = 3;
+
+async function geminiStreamBody(messages, signal, model, opts = {}) {
   const keys = [GEMINI_API_KEY, GEMINI_API_KEY_2].filter(Boolean);
   const models = [];
-  if (model) models.push(model);
+  const pushModel = (m) => {
+    if (m && !models.includes(m) && !DEAD_GEMINI_MODELS.includes(m) && !PROBE_DEAD.has(m)) models.push(m);
+  };
+  // Batch K port: opts.onRetry(attempt, total, err) is called on every
+  // failed attempt so the caller can surface the retry-backoff line
+  // in the status message instead of retrying silently.
+  const noteRetry = () => {
+    if (typeof opts.onRetry === 'function') {
+      try { opts.onRetry(attempts, MAX_CALL_ATTEMPTS, lastErr); } catch { /* status only */ }
+    }
+  };
+  if (model) pushModel(model);
   // v5: the startup probe's winner goes first — a probed-live strong model
   // beats the configured default when the default was 503/404 at probe time.
-  else models.push(PROBED_PRIMARY || GEMINI_MODEL);
+  else pushModel(PROBED_PRIMARY || GEMINI_MODEL);
   // v4.1: middle lane before lite — a 503 on the strong primary tries
   // the other full flash model before falling to the weak lite lane.
-  if (!models.includes(GEMINI_MID_MODEL)) models.push(GEMINI_MID_MODEL);
-  if (!models.includes(GEMINI_FALLBACK_MODEL)) models.push(GEMINI_FALLBACK_MODEL);
+  pushModel(GEMINI_MID_MODEL);
+  pushModel(GEMINI_FALLBACK_MODEL);
   let lastErr = new Error('GEMINI_API_KEY is not set');
-  for (const m of models) {
-    for (let i = 0; i < keys.length; i++) {
-      let res;
-      // v5: 45 s first-byte timeout per attempt. The live probe showed a
-      // strong model can hang for 2 minutes without answering; without a
-      // timeout one overloaded lane stalls the whole chat call. The timer
-      // only covers the fetch (headers/first byte) — once the stream has
-      // started, the user's Stop button is the abort path, not the timer.
+  const startedAt = Date.now();
+  const budgetLeft = () => CALL_BUDGET_MS - (Date.now() - startedAt);
+  let attempts = 0;
+  outer:
+  for (let mi = 0; mi < models.length; mi++) {
+    const m = models[mi];
+    // Primary model: both keys (key rotation on 429/401). Fallback
+    // models: first key only — the budget is for speed, not retries.
+    const keyCount = mi === 0 ? keys.length : 1;
+    for (let i = 0; i < keyCount; i++) {
+      if (attempts >= MAX_CALL_ATTEMPTS || budgetLeft() <= 0) break outer;
+      attempts++;
+      const timeoutMs = Math.max(1000, Math.min(FIRST_BYTE_MS, budgetLeft()));
       const ctrl = new AbortController();
       const onCallerAbort = () => ctrl.abort();
       if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
-      const firstByteTimer = setTimeout(() => ctrl.abort(), 45000);
+      const firstByteTimer = setTimeout(() => ctrl.abort(), timeoutMs);
+      let res;
       try {
         res = await fetch(`${GEMINI_BASE_URL}/chat/completions`, {
           method: 'POST',
@@ -3854,22 +4997,34 @@ async function geminiStreamBody(messages, signal, model) {
         clearTimeout(firstByteTimer);
         if (signal) signal.removeEventListener('abort', onCallerAbort);
         lastErr = err.name === 'AbortError' && !(signal && signal.aborted)
-          ? new Error(`Gemini HTTP timeout (45s, ${m})`) : err;
-        continue; // network error / timeout: try the next key
+          ? new Error(`Gemini HTTP timeout (${Math.round(timeoutMs / 1000)}s, ${m})`) : err;
+        // A timeout on this lane: the second key on the same dead lane
+        // would hang the same way — move to the next model.
+        noteRetry();
+        break;
       }
       clearTimeout(firstByteTimer);
       if (signal) signal.removeEventListener('abort', onCallerAbort);
       if (res.ok) {
         const isJson = (res.headers.get('content-type') || '').includes('application/json');
-        return { stream: res.body, isJson };
+        // Batch K port: return the winning model + first-byte latency
+        // so the caller can record it for the smart pick.
+        return { stream: res.body, isJson, model: m, ms: Date.now() - startedAt };
       }
       lastErr = new Error(`Gemini HTTP ${res.status}`);
-      // v4 self-healing: ANY failure tries the next key, then the next
-      // model lane. Nothing fails fast — the throw happens only after
-      // every model x key lane is exhausted (end of this function).
-      // (v3 bug: HTTP 500 threw immediately, so the fallback lane and
-      // the second key were never tried — free-text chat died on it.)
-      continue;
+      noteRetry();
+      if (res.status === 404) {
+        // Retired by Google: remember it for this boot, never primary.
+        PROBE_DEAD.add(m);
+        break; // next model
+      }
+      // 401/403: worth the second key (keys differ). Anything else
+      // (429/503/500): the second key on the same model rarely helps
+      // and the budget is short — move to the next model, except on
+      // the primary where one key retry is still allowed.
+      if ((res.status === 401 || res.status === 403) && i + 1 < keyCount) continue;
+      if (mi === 0 && i + 1 < keyCount && (res.status === 429 || res.status === 503)) continue;
+      break; // next model
     }
   }
   throw lastErr;
@@ -3924,10 +5079,16 @@ async function readSse(stream, onText) {
 // arrives or /new — generated outputs are deleted right after sending.
 // ---------------------------------------------------------------------------
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
-const TEXT_EXTS = new Set(['txt', 'md', 'json', 'csv', 'srt', 'vtt', 'ass', 'log']);
+const TEXT_EXTS = new Set(['txt', 'md', 'json', 'csv', 'srt', 'vtt', 'ass', 'log', 'xml', 'yaml', 'yml', 'html', 'htm', 'css', 'js', 'mjs', 'ts', 'py', 'sh', 'bash', 'sql', 'ini', 'cfg', 'conf', 'tex', 'rst', 'tsv', 'ssa', 'properties']);
 const OFFICE_EXTS = new Set(['docx', 'xlsx', 'pptx']);
+// v6.1 (item 29): media sent as a Telegram *document* (kind 'document')
+// must route by extension/mime too — users send .mp4/.mkv/.mp3 as files,
+// and the old kind-only check rejected them as unreadable.
+const VIDEO_EXTS = new Set(['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', '3gp', 'flv', 'wmv']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'wma', 'aiff']);
+const ZIP_EXTS = new Set(['zip', 'epub', 'apk', 'jar']);
 // Words that mean "this message is an instruction for the working file".
-const FILE_TASK_KEYWORDS = ['زیرنویس', 'ترجمه', 'تصحیح', 'همگام', 'تبدیل', 'گیف', 'خلاصه', 'ایراد', 'فایل', 'عکس', 'ویدیو', 'ویدئو', 'صدا', 'متن', 'اینو', 'این را', 'این فایل'];
+const FILE_TASK_KEYWORDS = ['زیرنویس', 'ترجمه', 'تصحیح', 'همگام', 'تبدیل', 'گیف', 'خلاصه', 'ایراد', 'فایل', 'عکس', 'ویدیو', 'ویدئو', 'صدا', 'متن', 'اینو', 'این را', 'این فایل', 'استخراج', 'باز کن', 'بیرون بکش'];
 function looksLikeFileInstruction(text) {
   return FILE_TASK_KEYWORDS.some((k) => (text || '').includes(k));
 }
@@ -3992,6 +5153,55 @@ function extractOfficeText(buf) {
     off = dataEnd;
   }
   return texts.join('\n');
+}
+
+// v6.1 (item 29): ZIP-family listing — walk local file headers (same
+// pattern as extractOfficeText) and report entries with sizes.
+// Returns [] when the buffer is not a readable ZIP.
+function listZipEntries(buf) {
+  const entries = [];
+  let off = 0;
+  while (off + 30 <= buf.length) {
+    if (buf.readUInt32LE(off) !== 0x04034b50) break;
+    const method = buf.readUInt16LE(off + 8);
+    const compSize = buf.readUInt32LE(off + 18);
+    const uncompSize = buf.readUInt32LE(off + 22);
+    const nameLen = buf.readUInt16LE(off + 26);
+    const extraLen = buf.readUInt16LE(off + 28);
+    const name = buf.toString('utf8', off + 30, off + 30 + nameLen);
+    const dataStart = off + 30 + nameLen + extraLen;
+    const dataEnd = Math.min(dataStart + compSize, buf.length);
+    if (name && !name.endsWith('/')) entries.push({ name, method, compSize, uncompSize, dataStart, dataEnd });
+    if (dataEnd <= off) break;
+    off = dataEnd;
+  }
+  return entries;
+}
+// Inflate one stored/deflated ZIP entry (DEFLATE = 8, stored = 0).
+function extractZipEntry(buf, entry) {
+  const zlib = require('node:zlib');
+  const slice = buf.subarray(entry.dataStart, entry.dataEnd);
+  if (entry.method === 8) return zlib.inflateRawSync(slice);
+  if (entry.method === 0) return Buffer.from(slice);
+  throw new Error(`روش فشرده‌سازی ${entry.method} پشتیبانی نمی‌شود`);
+}
+// v6.1 (item 29): TAR listing — 512-byte headers (name 0..100, size
+// octal 124..136, typeflag 156: '0'/'' = file, '5' = dir).
+function listTarEntries(buf) {
+  const entries = [];
+  let off = 0;
+  while (off + 512 <= buf.length) {
+    const header = buf.subarray(off, off + 512);
+    if (header.every((b) => b === 0)) break;
+    const name = header.toString('utf8', 0, 100).replace(/\0.*$/s, '').trim();
+    const sizeStr = header.toString('utf8', 124, 136).replace(/\0.*$/s, '').trim();
+    const size = parseInt(sizeStr || '0', 8);
+    if (!name) break;
+    const typeflag = String.fromCharCode(header[156] || 48);
+    if (typeflag !== '5') entries.push({ name, size: Number.isFinite(size) ? size : 0, dataStart: off + 512, dataEnd: off + 512 + (Number.isFinite(size) ? size : 0) });
+    off += 512 + Math.ceil((Number.isFinite(size) ? size : 0) / 512) * 512;
+  }
+  return entries;
 }
 
 // SRT: deterministic parse / audit / fix — computed, never invented.
@@ -4248,14 +5458,14 @@ async function convertFile(userId, chatId, file, instruction) {
     try { fs.unlinkSync(out); } catch { /* ignore */ }
     return true;
   }
-  if (/گیف/.test(instruction) && (file.kind === 'photo' || file.kind === 'video')) {
+  if (/گیف/.test(instruction) && (file.kind === 'photo' || (file.mime || '').startsWith('image/') || file.kind === 'video' || (file.mime || '').startsWith('video/') || VIDEO_EXTS.has(ext))) {
     await makeGifFlow(userId, chatId, file, instruction.replace(/گیف/g, '').trim());
     return true;
   }
   // Extract the audio track — ONLY on an explicit extraction ask.
   // (Was a bare /صدا|صوت/ match: it hijacked every audio instruction
   // containing the word «صدا», e.g. «تغییر صدا ۲» never reached pitch.)
-  if ((/صدا( را| رو)? جدا|صداش(و| را) جدا|استخراج صدا/.test(instruction)) && (file.kind === 'video' || file.kind === 'audio')) {
+  if ((/صدا( را| رو)? جدا|صداش(و| را) جدا|استخراج صدا/.test(instruction)) && (file.kind === 'video' || file.kind === 'audio' || (file.mime || '').startsWith('video/') || (file.mime || '').startsWith('audio/') || VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext))) {
     if (!TOOLS.ffmpeg) {
       await sendHtml(chatId, { text: 'ffmpeg نصب نیست؛ جدا کردن صدا ممکن نیست.' });
       return true;
@@ -4378,7 +5588,19 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
   // wins; otherwise drain the per-turn tracker).
   const toolsUsed = Array.isArray(opts.toolsUsed) ? opts.toolsUsed : takeTurnTools(userId);
   try {
-    const { stream, isJson } = await geminiStreamBody(messages, aborter.signal, model);
+    // Batch K port: surface the retry-backoff line in the status
+    // message while the call retries, and record the winning model's
+    // latency for the smart pick.
+    let lastRetryShown = 0;
+    const { stream, isJson, model: usedModel, ms: firstByteMs } = await geminiStreamBody(messages, aborter.signal, model, {
+      onRetry: (attempt, total) => {
+        if (attempt === lastRetryShown || aiTask.cancelled) return;
+        lastRetryShown = attempt;
+        const retryText = `${UI_TEXT.phaseStatus(UI_TEXT.phases, phaseIdx, elapsed())}\n${presentation.retryLine(attempt, total)}`;
+        tg('editMessageText', { chat_id: chatId, message_id: messageId, text: retryText, reply_markup: stopKeyboard(aiTaskId) }).catch(() => {});
+      },
+    });
+    if (usedModel && firstByteMs) recordModelLatency(usedModel, firstByteMs);
     phaseIdx = 1;
     if (isJson) {
       const raw = await new Response(stream).text();
@@ -4410,17 +5632,41 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     // Final edit: v5 anti-fake flag first — appends one honest line
     // when the answer claims a file/action is done but no tool ran
     // in this turn and the user asked for a file/task action — then
-    // full HTML formatting + quick-action buttons. The flagged text
+    // full HTML formatting + contextual buttons. The flagged text
     // is also what is returned/stored, so history stays honest.
     const flaggedAnswer = work.flagUnverifiedClaims(answer, toolsUsed, work.askedForFileAction(lastUserTextOf(messages)));
-    const finalText = formatFinalAnswer(flaggedAnswer);
-    const keyboard = opts.noQuickActions ? undefined : nextStepsKeyboard('chat');
+    // v6.1: proposal detection — an AI answer that promises a build
+    // after approval becomes a REAL proposal (a registered pending
+    // action + the تایید/لغو pair ONLY on this message). Otherwise
+    // the buttons come from the answer content (buttons.js policy).
+    // The give-up guard (task A): a bare "I don't understand" while
+    // a context is active becomes a SPECIFIC question naming it.
+    const userText = lastUserTextOf(messages);
+    let outText = flaggedAnswer;
+    let keyboard;
+    if (!opts.noQuickActions) {
+      const proposal = buttons.detectProposal(flaggedAnswer, userText);
+      if (proposal) {
+        const pid = registerPendingAction({
+          kind: proposal.kind, userId, chatId, messageId, expire: 'strip',
+          prompt: proposal.prompt, genre: proposal.genre, title: proposal.title,
+        });
+        keyboard = contextualKeyboard({ proposalId: pid });
+      } else {
+        keyboard = contextualKeyboard({ text: flaggedAnswer, userText });
+      }
+    }
+    if (movies.isGiveUpAnswer(outText)) {
+      const specific = specificQuestionFor(userId, chatId, userText);
+      if (specific) outText = specific;
+    }
+    const finalText = formatFinalAnswer(outText);
     try {
       await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: finalText, parse_mode: 'HTML', ...(keyboard ? { reply_markup: keyboard } : {}) });
     } catch (err) {
-      await editPlain(stripHtmlTags(flaggedAnswer));
+      await editPlain(stripHtmlTags(outText));
     }
-    return flaggedAnswer;
+    return outText;
   } catch (err) {
     clearInterval(phaseTimer);
     if (aiTask.cancelled || err.name === 'AbortError') {
@@ -4430,8 +5676,10 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     console.log('[mini-hermes] AI failed:', err.message);
     // v5: an exhausted AI call means the probed primary may have gone
     // stale (overload moves during the day) — re-probe in the background,
-    // at most once per 30 minutes, so the next call uses a live model.
-    if (!MODEL_PROBE.lastReprobeAt || Date.now() - MODEL_PROBE.lastReprobeAt > 30 * 60 * 1000) {
+    // at most once per 30 minutes (5 when NO model is live at all, so
+    // recovery is fast), so the next call uses a live model.
+    const reprobeThrottleMs = MODEL_PROBE.primary ? 30 * 60 * 1000 : 5 * 60 * 1000;
+    if (!MODEL_PROBE.lastReprobeAt || Date.now() - MODEL_PROBE.lastReprobeAt > reprobeThrottleMs) {
       MODEL_PROBE.lastReprobeAt = Date.now();
       probeModels().catch((e) => console.log('[mini-hermes] re-probe failed:', e.message));
     }
@@ -4506,6 +5754,12 @@ async function aiAnalyseAudio(userId, chatId, file, instruction) {
     { role: 'user', content: [{ type: 'text', text: instruction }, { type: 'input_audio', input_audio: { data: b64, format: ['mp3', 'wav', 'ogg'].includes(format) ? format : 'ogg' } }] },
   ], userModel(userId));
   if (answer) pushTurn(chatId, userId, `${instruction} [صدا: ${file.name}]`, answer);
+  // v6.1 (item 30): return the transcription — makeSubtitlesFromVideo
+  // builds the SRT from it. Without this return it was always
+  // undefined, so subtitle creation ALWAYS reported failure even when
+  // the transcription had worked (a false failure, the mirror of a
+  // fake success).
+  return answer || '';
 }
 
 async function aiAnalyseVideo(userId, chatId, file, instruction) {
@@ -4712,7 +5966,9 @@ async function analyseFile(userId, chatId, file, instruction) {
     await aiAnalyseImage(userId, chatId, file, instruction || 'این عکس را توصیف کن.');
     return;
   }
-  if (file.kind === 'voice' || file.kind === 'audio') {
+  // v6.1 (item 29): audio sent as a *document* (kind 'document',
+  // mime audio/*, or a known audio extension) routes here too.
+  if (file.kind === 'voice' || file.kind === 'audio' || (file.mime || '').startsWith('audio/') || AUDIO_EXTS.has(ext)) {
     const ins = instruction || '';
     if (/اطلاعات|مشخصات/.test(ins)) {
       const info = await audio.audioInfo(file.path);
@@ -4774,7 +6030,9 @@ async function analyseFile(userId, chatId, file, instruction) {
     await aiAnalyseAudio(userId, chatId, file, instruction || 'این صدا را پیاده کن و خلاصه‌اش را بگو.');
     return;
   }
-  if (file.kind === 'video') {
+  // v6.1 (item 29): video sent as a *document* (kind 'document',
+  // mime video/*, or a known video extension) routes here too.
+  if (file.kind === 'video' || (file.mime || '').startsWith('video/') || VIDEO_EXTS.has(ext)) {
     const vins = instruction || '';
     // Embedded subtitles: extract the real muxed track, never invent one.
     if (/زیرنویس.*(جدا|استخراج)|استخراج زیرنویس/.test(vins)) {
@@ -4881,7 +6139,94 @@ async function analyseFile(userId, chatId, file, instruction) {
     await aiAnalyseVideo(userId, chatId, file, instruction || 'این ویدیو را توصیف کن.');
     return;
   }
-  await sendHtml(chatId, { text: `قالب <code>${escapeHtml(ext || file.kind)}</code> را نمی‌توانم بخوانم؛ متن داخل آن قابل استخراج نیست.` });
+  // ZIP family (.zip/.epub/.apk/.jar are all ZIPs): list the real
+  // contents; extract a named entry and send it as a document.
+  if (ZIP_EXTS.has(ext)) {
+    const buf = fs.readFileSync(file.path);
+    const entries = listZipEntries(buf);
+    if (!entries.length) {
+      await sendHtml(chatId, { text: `فایل ${escapeHtml(ext)} خوانده نشد؛ آرشیو خالی یا خراب است.` });
+      return;
+    }
+    const ins = (instruction || '').trim();
+    const query = ins.replace(/^(استخراج|باز کن|بیرون بکش|فایل)\s*/g, '').trim().toLowerCase();
+    const hit = query ? entries.find((e) => e.name.toLowerCase().includes(query) || query.includes(e.name.toLowerCase())) : null;
+    if (hit) {
+      try {
+        const data = extractZipEntry(buf, hit);
+        const outPath = path.join(os.tmpdir(), `mini-hermes-${userId}-${Date.now()}-${path.basename(hit.name) || 'file'}`);
+        fs.writeFileSync(outPath, data);
+        const v = await work.verifyFile(outPath);
+        await sendTelegramFile('sendDocument', chatId, outPath, path.basename(hit.name), `از آرشیو بیرون کشیده شد: ${escapeHtml(hit.name)} — ${v.bytes} بایت`);
+        try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      } catch (e) {
+        await sendHtml(chatId, { text: `بیرون کشیدن نشد: ${escapeHtml(e.message)}` });
+      }
+      return;
+    }
+    const shown = entries.slice(0, 25);
+    const lines = [`<b>❏ آرشیو ${escapeHtml(file.name)}:</b> <code>${entries.length}</code> فایل`];
+    for (const e of shown) lines.push(`• ${escapeHtml(e.name)} — ${fmtSize(e.uncompSize)}`);
+    if (entries.length > 25) lines.push(`و ${entries.length - 25} فایل دیگر…`);
+    lines.push('برای بیرون کشیدن یکی، نامش را بفرست؛ مثلاً «استخراج AndroidManifest.xml».');
+    await sendHtml(chatId, { text: lines.join('\n') });
+    return;
+  }
+  // TAR / gzip: list a .tar, decompress a .gz (.tar.gz lists the tar
+  // inside). Extraction by name, same as ZIP above.
+  if (ext === 'tar' || ext === 'gz' || ext === 'tgz') {
+    const zlib = require('node:zlib');
+    let buf = fs.readFileSync(file.path);
+    let baseName = file.name;
+    if (ext === 'gz' || ext === 'tgz') {
+      try { buf = zlib.gunzipSync(buf); } catch (e) {
+        await sendHtml(chatId, { text: `باز کردن gzip نشد: ${escapeHtml(e.message)}` });
+        return;
+      }
+      baseName = baseName.replace(/\.tgz$/i, '.tar').replace(/\.gz$/i, '');
+    }
+    const isTar = ext === 'tar' || /\.tar$/i.test(baseName);
+    if (!isTar) {
+      const outPath = path.join(os.tmpdir(), `mini-hermes-${userId}-${Date.now()}-${path.basename(baseName) || 'file'}`);
+      fs.writeFileSync(outPath, buf);
+      const v = await work.verifyFile(outPath);
+      await sendTelegramFile('sendDocument', chatId, outPath, path.basename(baseName), `از gzip باز شد: ${escapeHtml(baseName)} — ${v.bytes} بایت`);
+      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      return;
+    }
+    const entries = listTarEntries(buf);
+    if (!entries.length) {
+      await sendHtml(chatId, { text: `فایل ${escapeHtml(ext)} خوانده نشد؛ آرشیو خالی یا خراب است.` });
+      return;
+    }
+    const ins = (instruction || '').trim();
+    const query = ins.replace(/^(استخراج|باز کن|بیرون بکش|فایل)\s*/g, '').trim().toLowerCase();
+    const hit = query ? entries.find((e) => e.name.toLowerCase().includes(query) || query.includes(e.name.toLowerCase())) : null;
+    if (hit) {
+      const data = buf.subarray(hit.dataStart, hit.dataEnd);
+      const outPath = path.join(os.tmpdir(), `mini-hermes-${userId}-${Date.now()}-${path.basename(hit.name) || 'file'}`);
+      fs.writeFileSync(outPath, data);
+      const v = await work.verifyFile(outPath);
+      await sendTelegramFile('sendDocument', chatId, outPath, path.basename(hit.name), `از آرشیو بیرون کشیده شد: ${escapeHtml(hit.name)} — ${v.bytes} بایت`);
+      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      return;
+    }
+    const shown = entries.slice(0, 25);
+    const lines = [`<b>❏ آرشیو ${escapeHtml(file.name)}:</b> <code>${entries.length}</code> فایل`];
+    for (const e of shown) lines.push(`• ${escapeHtml(e.name)} — ${fmtSize(e.size)}`);
+    if (entries.length > 25) lines.push(`و ${entries.length - 25} فایل دیگر…`);
+    lines.push('برای بیرون کشیدن یکی، نامش را بفرست.');
+    await sendHtml(chatId, { text: lines.join('\n') });
+    return;
+  }
+  // RAR / 7z: genuinely impossible with Node built-ins — say so plainly
+  // with the reason, never propose it. (A 7z/unrar binary would be
+  // needed; none is in the readiness check.)
+  if (ext === 'rar' || ext === '7z') {
+    await sendHtml(chatId, { text: `قالب ${escapeHtml(ext)} را نمی‌توانم باز کنم؛ ابزار آن (unrar/7z) نصب نیست. فایل نگه داشته شد.` });
+    return;
+  }
+  await sendHtml(chatId, { text: `قالب <code>${escapeHtml(ext || file.kind)}</code> را نمی‌توانم بخوانم. فایل نگه داشته شد؛ اگر کارت خاصی با آن داری بگو.` });
 }
 
 // Receive a file: immediate ack (name, type, size), download, analyse.
@@ -4960,10 +6305,11 @@ async function handleInlineQuery(q) {
   let answer = '';
   try {
     const system = SYSTEM_PROMPT + '\n' + liveFactsText();
-    const { stream, isJson } = await geminiStreamBody([
+    const { stream, isJson, model: usedModel, ms: firstByteMs } = await geminiStreamBody([
       { role: 'system', content: system },
       { role: 'user', content: question },
     ], aborter.signal, userModel(q.from.id));
+    if (usedModel && firstByteMs) recordModelLatency(usedModel, firstByteMs);
     if (isJson) {
       const raw = await new Response(stream).text();
       answer = JSON.parse(raw).choices?.[0]?.message?.content || '';
@@ -5033,6 +6379,7 @@ function clearPendingPrompts(userId) {
   awaitingEdit.delete(userId);
   awaitingSync.delete(userId);
   pendingGif.delete(userId);
+  pendingSkill.delete(userId);
 }
 
 // v4.1 — URL scan without intent words: for explicit contexts (/stream
@@ -5177,6 +6524,130 @@ async function handleFreeTextStream(chatId, userId, sr, msg) {
 // to a short honest Persian line, so it is never left stuck.
 // ---------------------------------------------------------------------------
 
+// Batch K port — run a tapped skill with the live status pill: a
+// Thinking… line is sent first and edited in place with the real
+// result (or the honest error). The pill covers skill/tool runs, not
+// just AI answers.
+// v6.3 — run a skill with LIVE status (umbrella order 2026-12-02 00:12):
+// one status message, edited in place, with a real Stop button. Reuses
+// the existing task infrastructure (runningTasks, task:stop, editTaskMessage,
+// stopKeyboard, statusPill) — no second status system. Stop is honoured:
+// after the run, a cancelled task sends nothing (the result is dropped,
+// not delivered after a stop). The 3s tick refreshes the elapsed seconds
+// while the skill runs, so the activity is visible moment-by-moment.
+// Returns null when another task is already running (guard message sent),
+// {cancelled:true} when stopped, else {r, statusMsg, task}.
+async function runSkillLive(chatId, userId, name, args) {
+  if (runningTasks.has(userId)) {
+    await sendHtml(chatId, { text: 'یک کار در حال اجراست؛ اول آن را با /cancel لغو کن.' });
+    return null;
+  }
+  const id = `t${Date.now()}-${++taskCounter}`;
+  const startedAt = Date.now();
+  const task = { id, chatId, userId, cancelled: false, paused: false, messageId: null, lastText: '' };
+  runningTasks.set(userId, task);
+  let statusMsg = null;
+  try {
+    const sent = await tg('sendMessage', {
+      chat_id: chatId,
+      text: presentation.statusPill(startedAt, 'thinking').text,
+      reply_markup: stopKeyboard(id),
+    });
+    statusMsg = sent && sent.message_id;
+    task.messageId = statusMsg;
+  } catch { statusMsg = null; }
+  // Umbrella bar (2026-12-02 00:12): per-step live status. Long-task
+  // modules emit {phase,label,pct} through c.onProgress (skills.js
+  // ctxDefaults passes it through); the pill is re-rendered with the
+  // latest step (throttled to 1 s so Telegram is not spammed) and the
+  // 3 s tick re-renders the latest step instead of the generic pill.
+  // shouldStop() is the Stop button: a skill that cooperates aborts
+  // as soon as he taps it.
+  let lastProgressText = null;
+  let lastEditAt = 0;
+  const onProgress = (ev) => {
+    if (!ev || task.cancelled || !statusMsg) return;
+    const phase = ev.phase || 'working';
+    const label = ev.label || ev.step || ev.detail || '';
+    const pct = (typeof ev.pct === 'number') ? ` ${Math.round(ev.pct)}٪` : '';
+    lastProgressText = presentation.statusPill(startedAt, phase, label ? `${label}${pct}` : (pct ? pct.trim() : '')).text;
+    const now = Date.now();
+    if (now - lastEditAt >= 1000) {
+      lastEditAt = now;
+      editTaskMessage(task, lastProgressText, stopKeyboard(id));
+    }
+  };
+  const tick = setInterval(() => {
+    if (!task.cancelled && statusMsg) {
+      editTaskMessage(task, lastProgressText || presentation.statusPill(startedAt, 'thinking').text, stopKeyboard(id));
+    }
+  }, 3000);
+  tick.unref?.();
+  let r;
+  try {
+    r = await skillsMod.runSkill(name, args, { userId, chatId, onProgress, shouldStop: () => task.cancelled });
+  } catch (err) {
+    r = { ok: false, error: err.message || String(err) };
+  } finally { clearInterval(tick); }
+  runningTasks.delete(userId);
+  if (task.cancelled) return { cancelled: true };
+  return { r, statusMsg, task };
+}
+
+async function runSkillWithStatus(chatId, userId, sk, inputText) {
+  const live = await runSkillLive(chatId, userId, sk.name, { query: inputText, text: inputText });
+  if (!live || live.cancelled) return;
+  const { r, statusMsg } = live;
+  const finish = async (text) => {
+    if (statusMsg) await editHtml(chatId, statusMsg, text);
+    else await sendHtml(chatId, { text });
+  };
+  if (r.needsApproval) {
+    // temp-approval proposal — same rule as the /skill path above:
+    // checked before !r.ok because propose() returns ok:true.
+    const kind = r.confirmKind || (r.path ? 'file-delete' : 'skill-confirm');
+    const detail = r.confirmDetail || r.path || r.proposalText || '';
+    await finish('در انتظار تایید — کارت تایید پایین را ببین.');
+    await createConfirm({ chat: { id: chatId }, from: { id: userId }, message_id: statusMsg }, kind, detail, { skillName: sk.name, skillArgs: { ...(r.executeArgs || {}), approved: true } });
+    return;
+  }
+  if (!r.ok) {
+    if (r.needsConfirm) {
+      // Approval gate (user 2026-12-02 00:20) — same generic trigger as
+      // the /skill path: any skill's needsConfirm gets a تایید/لغو card.
+      const kind = r.confirmKind || (r.path ? 'file-delete' : 'skill-confirm');
+      const detail = r.confirmDetail || r.path || r.error || '';
+      await finish('در انتظار تایید — کارت تایید پایین را ببین.');
+      // Prefer the skill's exact re-run args (r.confirmArgs): a
+      // multi-action skill loses its action on a bare query/text
+      // re-run, so the تایید would execute the wrong action.
+      await createConfirm({ chat: { id: chatId }, from: { id: userId }, message_id: statusMsg }, kind, detail, { skillName: sk.name, skillArgs: r.confirmArgs || { query: inputText, text: inputText } });
+      return;
+    }
+    await finish(`مهارت «${escapeHtml(sk.name)}» ${r.missing ? 'هنوز وصل نیست' : 'خطا داد'}: ${escapeHtml(r.error || '')}`);
+    return;
+  }
+  // Same delivery rule as /skill: a produced file is SENT, not announced.
+  if (r.ok && typeof r.out === 'string' && fs.existsSync(r.out)) {
+    const fileOut = r;
+    const ext = (fileOut.out.split('.').pop() || '').toLowerCase();
+    const method = ext === 'jpg' || ext === 'jpeg' || ext === 'png' ? 'sendPhoto'
+      : ext === 'mp4' || ext === 'mov' ? 'sendVideo'
+      : ext === 'mp3' ? 'sendAudio' : 'sendDocument';
+    const verifiedPart = fileOut.verified && typeof fileOut.verified.bytes === 'number'
+      ? ` · ${fileOut.verified.bytes.toLocaleString('en-US')} بایت تاییدشده روی دیسک` : '';
+    const caption = fileOut.title
+      ? `${fileOut.title}${fileOut.year ? ` (${fileOut.year})` : ''} — ${fileOut.source || sk.name}${verifiedPart}`
+      : `${sk.name}: فایل فرستاده شد${verifiedPart}.`;
+    await sendTelegramFile(method, chatId, fileOut.out, path.basename(fileOut.out), caption);
+    if (statusMsg) await editHtml(chatId, statusMsg, escapeHtml(caption));
+    return;
+  }
+  await finish(r.ok
+    ? `${escapeHtml(sk.name)}: ${escapeHtml(r.output || JSON.stringify(r))}`
+    : `مهارت «${escapeHtml(sk.name)}» خطا داد: ${escapeHtml(r.error || '')}`);
+}
+
 async function handleTrigger(hit) {
   const msg = hit.msg;
   const chatId = msg.chat.id;
@@ -5292,6 +6763,98 @@ async function handleTrigger(hit) {
     return;
   }
 
+  // Batch K port — a tapped skill waits for the next message: that
+  // message IS the skill's input (Vega mode activation). Runs with a
+  // live Thinking status edited in place. A slash command cancels it
+  // (clearPendingPrompts, above).
+  if (pendingSkill.has(userId) && !cleanText.startsWith('/')) {
+    const sk = pendingSkill.get(userId);
+    pendingSkill.delete(userId);
+    await runSkillWithStatus(chatId, userId, sk, cleanText);
+    return;
+  }
+
+  // v6.1 — build/file requests NEVER reach a bare AI answer. The
+  // router sends them to real tool paths instead, in this order:
+  // (2a) approval consumes a live build proposal and builds at once
+  // — no second confirmation round, ever; (2b) "send the file" sends
+  // the last game, or builds it now and then sends it; (2c) an
+  // explicit build request gets a REAL proposal (never AI prose);
+  // (2d) a change request edits the last game file directly.
+  if (!cleanText.startsWith('/')) {
+    if (buttons.isApprovalText(cleanText)) {
+      const p = [...pendingActions.values()].find((x) => x.userId === userId
+        && (x.kind === 'game-build' || x.kind === 'site-build' || x.kind === 'doc-build'));
+      if (p) {
+        pendingActions.delete(p.id);
+        await executeProposalBuild(p);
+        return;
+      }
+      // A typed "تایید" also consumes a pending skill-confirm card
+      // (temp-approval gate) — one approval = one run.
+      // secret-store is deliberately NOT here: a credential is stored
+      // only by tapping the card button, never by typed text.
+      const sp = [...pendingActions.values()].find((x) => x.userId === userId && x.kind === 'skill-confirm');
+      if (sp) {
+        pendingActions.delete(sp.id);
+        await executeConfirmedSkill(sp);
+        return;
+      }
+    }
+    if (buttons.isSendFileText(cleanText)) {
+      await handleSendGameFile(msg, cleanText);
+      return;
+    }
+    const buildReq = detectExplicitBuild(cleanText);
+    if (buildReq && ![...pendingActions.values()].some((x) => x.userId === userId
+      && (x.kind === 'game-build' || x.kind === 'site-build' || x.kind === 'doc-build'))) {
+      await sendBuildProposal(msg, buildReq);
+      return;
+    }
+    if (lastGame.has(userId) && isGameChangeRequest(cleanText)) {
+      await handleGameChange(msg, cleanText);
+      return;
+    }
+  }
+
+  // Group owner grant / revoke by replying to someone's message.
+  // v6.1: sits ABOVE the free-text matchers on purpose. An explicit
+  // owner grant/revoke by reply must win over fuzzy tool matching —
+  // proven 2026-12-01: jellykit.parseJellykitRequest matches "هش"
+  // inside "بهش" and swallowed the grant as a hash-generator
+  // request, so the grant never landed (local-test: 6 grant FAILs).
+  if (!isPrivate && hit.isOwner && msg.reply_to_message && msg.reply_to_message.from) {
+    if (/دسترسی بده/.test(cleanText)) {
+      const target = msg.reply_to_message.from;
+      if (NEVER_GRANTABLE_WORDS.some((w) => cleanText.includes(w))) {
+        await sendHtml(chatId, { text: 'این کار فقط مالک است؛ دسترسی به آن داده نمی‌شود.' });
+        return;
+      }
+      const scopes = parseGrantScopes(cleanText);
+      if (!scopes.length) {
+        await sendHtml(chatId, { text: 'کدام کار را بدهم؟ مثلاً «فقط ترجمه» یا «فقط زیرنویس».' });
+        return;
+      }
+      if (!persistentMemory.grants) persistentMemory.grants = {};
+      persistentMemory.grants[grantKey(chatId, target.id)] = { scopes, until: Date.now() + parseDurationMs(cleanText) };
+      savePersistentMemory();
+      const who = target.first_name || target.username || target.id;
+      await sendHtml(chatId, { text: `دسترسی ${scopes.map((x) => SCOPE_LABELS[x]).join('، ')} به ${escapeHtml(String(who))} داده شد.` });
+      return;
+    }
+    if (/دسترسی رو بگیر|لغو دسترسی/.test(cleanText)) {
+      const target = msg.reply_to_message.from;
+      const key = grantKey(chatId, target.id);
+      if (persistentMemory.grants && persistentMemory.grants[key]) {
+        delete persistentMemory.grants[key];
+        savePersistentMemory();
+      }
+      const who = target.first_name || target.username || target.id;
+      await sendHtml(chatId, { text: `دسترسی ${escapeHtml(String(who))} لغو شد.` });
+      return;
+    }
+  }
+
   // Purchase gate: any purchase / paid key / money-spending needs the
   // user's explicit yes first, with the exact amount/service shown.
   // The bot prepares the confirm card; nothing is bought here.
@@ -5383,34 +6946,18 @@ async function handleTrigger(hit) {
     await handleMusic(chatId, userId, cleanText);
     return;
   }
-  // v4.1 — game builds are real work, never refused: any "build a game"
-  // phrasing routes here (proven 2026-12-01: "یه backgammon درست کن"
-  // fell through to the AI, which hallucinated "ابزار نصب نیست").
-  if (/بازی بساز|بازی.*(درست کن|بساز)|backgammon|تخته‌نرد|تخته نرد/i.test(cleanText)) {
-    let genre = 'runner';
-    if (/backgammon|تخته‌نرد|تخته نرد/i.test(cleanText)) genre = 'backgammon';
-    else {
-      const after = cleanText.replace(/.*بازی بساز\s*/, '').split(/\s+/)[0] || '';
-      const g = games.normalizeGenre ? games.normalizeGenre(after) : after.toLowerCase();
-      if (g) genre = g;
-    }
-    await handleGameCommand(chatId, userId, genre);
-    return;
-  }
-  if (/سایت بساز/.test(cleanText)) {
-    await handleSiteCommand(chatId, userId, cleanText.replace(/.*سایت بساز\s*/, ''));
-    return;
-  }
+  // v6.1: free-text build requests ("بازی بساز", "سایت بساز", "سند
+  // بساز", "یه backgammon درست کن") are intercepted by the router
+  // (2c) and get a REAL proposal first — they never build
+  // immediately here. Only the /game, /site, /doc slash commands
+  // build at once (handleGameCommand etc.).
   if (/بات بساز|بات تلگرام بساز/.test(cleanText)) {
     const name = cleanText.replace(/.*بات( تلگرام)? بساز\s*/, '').split(/\s+/)[0] || 'my-bot';
     await handleBotCommand(chatId, userId, name);
     return;
   }
-  if (/سند بساز|ورد بساز|اکسل بساز|پاورپوینت بساز/.test(cleanText)) {
-    const kind = /اکسل/.test(cleanText) ? 'xlsx' : /پاورپوینت/.test(cleanText) ? 'pptx' : /pdf/i.test(cleanText) ? 'pdf' : 'docx';
-    await handleDocCommand(chatId, userId, `${kind} ${cleanText.replace(/.*(سند|ورد|اکسل|پاورپوینت) بساز\s*/, '')}`);
-    return;
-  }
+  // (doc free-text builds are intercepted by the router (2c) too —
+  // see the note above; only /doc builds at once.)
   // v3 daily tools (wired modules — reminders, notes, watchers, watchlist,
   // dates, places, downloads, images, TTS, ApiTap, whois).
   if (/^(یادآوری|یادم بنداز)\s+([\d۰-۹]+)\s+([\s\S]+)$/.test(cleanText)) {
@@ -5529,47 +7076,70 @@ async function handleTrigger(hit) {
         return;
       }
     }
+    // (e) v6.2 — JellyKit tool request ("عکس رو به webp تبدیل کن",
+    // "هش sha256 این متن رو بده", "۵ کیلومتر به متر چنده؟"): a real
+    // tool run, never a chat-only promise. File tools use the DM
+    // working file (lastFile) or the replied-to message; text tools use
+    // the replied-to text first, then the remainder of the message.
+    const jkReq = jellykit.parseJellykitRequest(cleanText);
+    if (jkReq) {
+      const jkTool = jellykit.TOOLS[jkReq.tool];
+      const jkIsFileTool = jkTool && jkTool.kind === 'file';
+      if (jkIsFileTool && !isPrivate && !hit.isOwner) {
+        await sendHtml(chatId, { text: 'این کار با فایل در گروه انجام نمی‌شود؛ در دایرکت بگو.', reply_to_message_id: msg.message_id });
+        return;
+      }
+      const jkRepliedText = msg.reply_to_message && msg.reply_to_message.text ? msg.reply_to_message.text : '';
+      const jkLastFile = lastFile.get(userId);
+      const jkArgs = { ...jkReq.args };
+      if (!jkArgs.text && jkRepliedText) jkArgs.text = jkRepliedText;
+      if (!jkArgs.file && jkLastFile) jkArgs.file = jkLastFile.path;
+      if (jkIsFileTool && !jkArgs.file) {
+        await sendHtml(chatId, { text: 'برای «' + jkTool.labelFa + '» اول فایل را بفرست، بعد همین دستور را بگو.', reply_to_message_id: msg.message_id });
+        return;
+      }
+      const jkResult = await jellykit.runJellykitTool(jkReq.tool, jkArgs, { userId, chatId });
+      if (!jkResult.ok) {
+        await sendHtml(chatId, { text: jkResult.notWired ? jkResult.error : 'جلی‌کیت: ' + (jkResult.error || 'انجام نشد.'), reply_to_message_id: msg.message_id });
+        return;
+      }
+      if (jkResult.kind === 'file' && jkResult.out) {
+        await sendTelegramFile('sendDocument', chatId, jkResult.out, path.basename(jkResult.out), jkResult.detailFa || undefined);
+      } else {
+        await sendHtml(chatId, { text: jkResult.output || jkResult.detailFa || 'انجام شد.', reply_to_message_id: msg.message_id });
+      }
+      return;
+    }
+  }
+
+  // Guided intake value: if he is mid-/addkey flow in a private chat
+  // and this is not a command, the text IS the credential value.
+  // It is never stored on sight — proposeStore holds it transiently
+  // (5 min) and the تایید/لغو card decides.
+  if (isPrivate && cleanText && !cleanText.startsWith('/')) {
+    const intake = dmCredentials.pendingIntake(userId);
+    if (intake) {
+      const prop = dmCredentials.proposeStore({
+        userId, label: intake.label, value: cleanText,
+        kind: intake.kind, isPrivate: true, isAllowed: true,
+      });
+      dmCredentials.cancelIntake(userId);
+      if (!prop.ok) {
+        await sendHtml(chatId, { text: prop.error || 'نشد.' });
+        return;
+      }
+      await createConfirm(msg, 'secret-store', prop.label, { label: prop.label });
+      return;
+    }
   }
 
   // Secrets never reach the AI or the memory: stored / returned locally.
-  const secretParsed = parseSecretMessage(cleanText);
+  const secretParsed = dmCredentials.parseSecretMessage(cleanText);
   if (secretParsed) {
     await handleSecretMessage(msg, secretParsed);
     return;
   }
 
-  // Group owner grant / revoke by replying to someone's message.
-  if (!isPrivate && hit.isOwner && msg.reply_to_message && msg.reply_to_message.from) {
-    if (/دسترسی بده/.test(cleanText)) {
-      const target = msg.reply_to_message.from;
-      if (NEVER_GRANTABLE_WORDS.some((w) => cleanText.includes(w))) {
-        await sendHtml(chatId, { text: 'این کار فقط مالک است؛ دسترسی به آن داده نمی‌شود.' });
-        return;
-      }
-      const scopes = parseGrantScopes(cleanText);
-      if (!scopes.length) {
-        await sendHtml(chatId, { text: 'کدام کار را بدهم؟ مثلاً «فقط ترجمه» یا «فقط زیرنویس».' });
-        return;
-      }
-      if (!persistentMemory.grants) persistentMemory.grants = {};
-      persistentMemory.grants[grantKey(chatId, target.id)] = { scopes, until: Date.now() + parseDurationMs(cleanText) };
-      savePersistentMemory();
-      const who = target.first_name || target.username || target.id;
-      await sendHtml(chatId, { text: `دسترسی ${scopes.map((x) => SCOPE_LABELS[x]).join('، ')} به ${escapeHtml(String(who))} داده شد.` });
-      return;
-    }
-    if (/دسترسی رو بگیر|لغو دسترسی/.test(cleanText)) {
-      const target = msg.reply_to_message.from;
-      const key = grantKey(chatId, target.id);
-      if (persistentMemory.grants && persistentMemory.grants[key]) {
-        delete persistentMemory.grants[key];
-        savePersistentMemory();
-      }
-      const who = target.first_name || target.username || target.id;
-      await sendHtml(chatId, { text: `دسترسی ${escapeHtml(String(who))} لغو شد.` });
-      return;
-    }
-  }
 
   // HARD ROUTER RULE: any message starting with "/" is a command and
   // NEVER reaches the AI chat. Known command -> its real handler.
@@ -5644,6 +7214,11 @@ async function handleTrigger(hit) {
       return;
     }
   }
+
+  // v6.1 — a follow-up refining the last movie search ("مال سال ۱۳۵۶",
+  // "ایرانیه"، "اون") refines the STORED results, never a fresh search
+  // and never the bare "I don't understand" from the model.
+  if (await applyMovieRefinement(chatId, userId, cleanText)) return;
 
   // Chat: grounded in real capabilities + memory, structured, short.
   lastUserText.set(userId, cleanText);
@@ -5752,10 +7327,36 @@ process.on('SIGINT', shutdown);
       console.log('[mini-hermes] deleteWebhook failed, continuing anyway:', err.message);
     }
   }
+  // v6.1: readiness once at startup — one line listing missing ids
+  // (never values). Runs in the background; polling does not wait.
+  getReadiness().then((r) => {
+    console.log(`[mini-hermes] readiness: ${r.ok ? 'all ready' : `missing: ${r.missing.join(', ')}`}`);
+  }).catch((e) => console.log('[mini-hermes] readiness check failed:', e.message));
+  // v6.4 JUDGMENT: live disk guard — the Altare lesson. Ticks hourly
+  // (unref'd); warns the owner in DM only when the level worsens
+  // (warn <10 GB, critical <8 GB floor) or recovers to ok. Never spams.
+  selftest.startDiskGuard(3600000, (status) => {
+    sendHtml(OWNER_ID, { text: `<b>⚠ نگهبان دیسک:</b>\n${escapeHtml(status.message || '')}` }).catch((e) => console.log('[mini-hermes] disk guard warn failed:', e.message));
+  });
   console.log(`[mini-hermes] polling started (getUpdates, long polling, timeout ${POLL_TIMEOUT}s)`);
   // v5: probe the brain BEFORE serving — up to 60 s; polling starts after,
   // so messages sent during the probe queue on Telegram and are not lost.
   try { await probeModels(); } catch (err) { console.log('[mini-hermes] model probe crashed:', err.message); }
+  // v6.1: if the startup probe found NO live model, keep re-probing in
+  // the background (every 5 min) until one answers — the next AI call
+  // then uses a live primary instead of hanging on dead lanes. The
+  // loop stops itself the moment a primary is found.
+  if (!MODEL_PROBE.primary) {
+    const reprobeTimer = setInterval(() => {
+      probeModels().then(() => {
+        if (MODEL_PROBE.primary) {
+          clearInterval(reprobeTimer);
+          console.log(`[mini-hermes] background re-probe found a live model: ${MODEL_PROBE.primary}`);
+        }
+      }).catch((e) => console.log('[mini-hermes] background re-probe failed:', e.message));
+    }, 5 * 60 * 1000);
+    reprobeTimer.unref();
+  }
   // v5: re-probe every 6 h — model overload moves during the day and a
   // boot-time verdict goes stale. Never per message.
   setInterval(() => { probeModels().catch((e) => console.log('[mini-hermes] scheduled re-probe failed:', e.message)); }, 6 * 60 * 60 * 1000).unref();

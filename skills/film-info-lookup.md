@@ -2,7 +2,7 @@
 name: film-info-lookup
 description: Look up a film info (title, year, cast, ratings) from TMDB, IMDb and OMDb.
 source: rebuilt on this VM 2026-12-01 (Mini-Hermes skills completion); original text was box-only, batch B verified 2026-11-22 on the Altare box — this is a rebuild, not the original text.
-status: queued-not-taught
+status: verified-draft
 ---
 
 # Film Info Lookup

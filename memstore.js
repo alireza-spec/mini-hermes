@@ -3,16 +3,32 @@
 // server.js keeps its persistentMemory (facts/summaries/settings/
 // grants) inline and skills.js cannot require server.js (circular).
 // This module is the same shape, same file (MEMORY_FILE_PATH, default
-// memory.local.json), same 256 KB cap — read/written by the
+// memory.local.json), same 2 MB cap — read/written by the
 // file-memory and film-taste-memory skills. Facts and taste lists
 // are per userId; nothing secret is ever stored here.
+//
+// v6.3 rolling summarisation: when the cap forces a trim, the
+// dropped fact/taste entry is NOT just deleted — a short form of it
+// (key + first 120 chars) is appended to summaries['__rolled__'],
+// so old memory degrades into a compact summary instead of
+// vanishing. The rollup itself is capped at 200 entries and is the
+// last thing trimmed.
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 
 const STORE_FILE = process.env.MEMORY_FILE_PATH || path.join(__dirname, 'memory.local.json');
-const CAP_BYTES = 256 * 1024;
+const CAP_BYTES = Number(process.env.MEMORY_CAP_BYTES) || 2 * 1024 * 1024;
+const ROLLED_KEY = '__rolled__';
+const ROLLED_MAX = 200;
+
+function rollup(data, text) {
+  if (!Array.isArray(data.summaries[ROLLED_KEY])) data.summaries[ROLLED_KEY] = [];
+  const arr = data.summaries[ROLLED_KEY];
+  arr.push({ text: String(text).slice(0, 200), at: new Date().toISOString() });
+  if (arr.length > ROLLED_MAX) arr.shift();
+}
 
 function load() {
   try {
@@ -26,12 +42,47 @@ function load() {
 
 function save(data) {
   let json = JSON.stringify(data);
+  let prevLen = Buffer.byteLength(json);
   while (Buffer.byteLength(json) > CAP_BYTES) {
     const fKeys = Object.keys(data.facts);
-    if (fKeys.length) { delete data.facts[fKeys[0]]; json = JSON.stringify(data); continue; }
-    const tKeys = Object.keys(data.taste);
-    if (tKeys.length) { const arr = data.taste[tKeys[0]]; if (Array.isArray(arr) && arr.length > 1) arr.shift(); else delete data.taste[tKeys[0]]; json = JSON.stringify(data); continue; }
-    break;
+    if (fKeys.length) {
+      const uk = fKeys[0];
+      const keys = Object.keys(data.facts[uk] || {});
+      if (keys.length) {
+        const k = keys[0];
+        const v = data.facts[uk][k];
+        rollup(data, `حافظه: ${k} = ${String((v && v.value) || '').slice(0, 120)}`);
+        delete data.facts[uk][k];
+        if (!Object.keys(data.facts[uk]).length) delete data.facts[uk];
+      } else {
+        delete data.facts[uk];
+      }
+      json = JSON.stringify(data);
+    } else {
+      const tKeys = Object.keys(data.taste);
+      if (tKeys.length) {
+        const arr = data.taste[tKeys[0]];
+        if (Array.isArray(arr) && arr.length) {
+          const gone = arr.shift();
+          rollup(data, `سلیقه: ${gone.title} (${gone.liked ? 'دوست داشت' : 'دوست نداشت'})${gone.note ? ' — ' + String(gone.note).slice(0, 80) : ''}`);
+          if (!arr.length) delete data.taste[tKeys[0]];
+        } else delete data.taste[tKeys[0]];
+        json = JSON.stringify(data);
+      } else {
+        const rolled = data.summaries[ROLLED_KEY];
+        if (Array.isArray(rolled) && rolled.length > 1) { rolled.shift(); json = JSON.stringify(data); }
+        else break;
+      }
+    }
+    // A rollup entry must never make the file grow: if this trim did
+    // not shrink the file, drop from the rollup itself instead.
+    const newLen = Buffer.byteLength(json);
+    if (newLen >= prevLen) {
+      const rolled = data.summaries[ROLLED_KEY];
+      if (Array.isArray(rolled) && rolled.length) { rolled.shift(); json = JSON.stringify(data); }
+      if (Buffer.byteLength(json) >= prevLen) break;
+    }
+    prevLen = Buffer.byteLength(json);
   }
   try {
     fs.writeFileSync(STORE_FILE, json, { mode: 0o600 });
@@ -93,4 +144,4 @@ function removeTaste(userId, title) {
   return { ok: true, removed: gone, count: arr.length };
 }
 
-module.exports = { load, save, setFact, getFact, listFacts, addTaste, listTaste, removeTaste, STORE_FILE };
+module.exports = { load, save, setFact, getFact, listFacts, addTaste, listTaste, removeTaste, STORE_FILE, CAP_BYTES, ROLLED_KEY };

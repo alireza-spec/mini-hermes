@@ -45,7 +45,7 @@ lines.push('## What MISSING means in practice');
 lines.push('');
 const missing = list.skills.filter((s) => s.status === 'missing');
 if (missing.length === 0) {
-  lines.push('All 139 skills are WIRED — none missing. A skill that needs a');
+  lines.push(`All ${list.total} skills are WIRED — none missing. A skill that needs a`);
   lines.push('key, token or login (Instagram, Spotify, Cloudflare, Supabase,');
   lines.push('Gmail, AudD, …) is wired through its real client and fails');
   lines.push('honestly naming the missing credential when it is not set;');

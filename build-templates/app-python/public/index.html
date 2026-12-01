@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}} — یادداشت‌ها</title>
+<style>
+  body { font-family: sans-serif; max-width: 640px; margin: 0 auto; padding: 24px; line-height: 1.9; background: #fafafa; color: #222; }
+  input, textarea { width: 100%; padding: 8px; margin: 4px 0 12px; font: inherit; }
+  button { background: #2563eb; color: #fff; border: 0; padding: 10px 20px; border-radius: 8px; font: inherit; cursor: pointer; }
+  article { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; margin: 12px 0; }
+</style>
+</head>
+<body>
+<h1>{{TITLE}}</h1>
+<form id="add-form">
+<input id="title" placeholder="عنوان یادداشت" required>
+<textarea id="body" placeholder="متن (اختیاری)"></textarea>
+<button type="submit">افزودن یادداشت</button>
+</form>
+<div id="notes"></div>
+<script>
+async function load() {
+  const r = await fetch('/api/notes');
+  const notes = await r.json();
+  document.getElementById('notes').innerHTML = notes.map(function (n) {
+    return '<article><h2>' + n.title.replace(/</g, '&lt;') + '</h2><p>' + String(n.body || '').replace(/</g, '&lt;') + '</p></article>';
+  }).join('') || '<p>هنوز یادداشتی نیست.</p>';
+}
+document.getElementById('add-form').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  const title = document.getElementById('title').value;
+  const body = document.getElementById('body').value;
+  await fetch('/api/notes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, body }) });
+  document.getElementById('title').value = '';
+  document.getElementById('body').value = '';
+  load();
+});
+load();
+</script>
+</body>
+</html>
