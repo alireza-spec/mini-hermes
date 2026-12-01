@@ -21,7 +21,7 @@ Use when Alireza asks to find or download subtitles for a film or series — Per
 - `subsource.js` — live SubSource client (search movies, list subtitles, download ZIP, extract the SRT, verify on disk). Node built-ins only.
 - `subtitles.js` — SRT parse + audit used to verify every downloaded file before delivery.
 - Official API: base `https://api.subsource.net/api/v1`, auth `X-API-Key` header.
-  - `GET /movies/search?query=...` — title lookup.
+  - `GET /movies/search?searchType=text&q=...` — title lookup (live-verified 2026-12-02: `query=` alone returns 400 "Missing searchType").
   - `GET /subtitles?movieId=...&language=...&limit=100` (+ `season`, `episode`) — subtitle list, most-downloaded first.
   - `GET /subtitles/{id}/download` — ZIP archive; a TV season pack holds one SRT per episode, picked by `S01E02` name.
   - Free key limits: 60 requests/min, 1,800/hour, 7,200/day. 429 names the wait in seconds.

@@ -6,7 +6,10 @@
 //   Base:     https://api.subsource.net/api/v1
 //   Auth:     X-API-Key header (an api_key query param is also accepted;
 //             this client NEVER puts the key in a URL — header only)
-//   GET /movies/search           — title lookup (query=...)
+//   GET /movies/search?searchType=text&q=... — title lookup.
+//   LIVE-VERIFIED 2026-12-02 from the codespace: the API returns HTTP 400
+//   "Missing searchType" without searchType=text, and it requires "q=",
+//   NOT "query=" (the old param name was wrong and broke search).
 //   GET /subtitles                — subtitle list (movieId, limit=100,
 //                                   language, season, episode)
 //   GET /subtitles/{id}/download  — ZIP archive; a TV season pack holds
@@ -15,12 +18,12 @@
 //   429 carries X-RateLimit-Reset / retryAfter / Retry-After.
 //
 // NOT yet verified live (no key exists on this VM — the key is PENDING
-// until deploy, see skills/subtitle-search.md): the exact query-param
-// names and JSON field names. The client therefore parses tolerantly
-// (several field-name aliases for ids, titles, languages, release names)
-// and REFUSES rather than inventing a result. The first live run with
-// the real key must confirm the param/field names; until then every
-// "not found" answer names what was actually tried.
+// until deploy, see skills/subtitle-search.md): the exact JSON field
+// names. The client therefore parses tolerantly (several field-name
+// aliases for ids, titles, languages, release names) and REFUSES rather
+// than inventing a result. Param names ARE verified live (2026-12-02,
+// codespace): /movies/search needs searchType=text&q=; /subtitles takes
+// movieId (the movie identifier is "movieId", not "id").
 //
 // KEY HANDLING (hard rule): the key comes ONLY from the environment
 // (SUBSOURCE_API_KEY, a Codespaces secret). It is never hardcoded, never
@@ -171,7 +174,7 @@ function normYear(v) {
   return m ? Number(m[1]) : null;
 }
 function normMovie(m) {
-  const id = pick(m, ['id', 'movieId', 'movie_id']);
+  const id = pick(m, ['movieId', 'movie_id', 'id']);
   return {
     id: id === undefined ? null : id,
     title: pick(m, ['title', 'name']) || '',
@@ -197,14 +200,14 @@ function normSubtitle(s) {
   };
 }
 
-// GET /movies/search?query=... — title lookup. Returns candidates;
+// GET /movies/search?searchType=text&q=... — title lookup. Returns candidates;
 // the caller picks the exact release (title + year).
 async function searchMovies(query, opts = {}) {
   const noKey = requireKey();
   if (noKey) return noKey;
   const q = String(query || '').trim();
   if (!q) return { ok: false, error: 'نام فیلم یا سریال را بگو.', source: 'SubSource' };
-  const params = new URLSearchParams({ query: q });
+  const params = new URLSearchParams({ searchType: 'text', q });
   if (opts.imdbId) params.set('imdbId', String(opts.imdbId));
   const r = await callApi(`${SUBSOURCE_BASE}/movies/search?${params.toString()}`, opts.fetchImpl);
   if (!r.ok) return r;
