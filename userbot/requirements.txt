@@ -1,2 +1,6 @@
 telethon==1.45.0
 python-dotenv==1.1.0
+# v3: group-call audio/video streaming (needs the tgcalls native lib;
+# if it fails to install, group-call VIDEO is unavailable and the bot
+# offers file delivery instead — never a faked stream).
+py-tgcalls>=2.1

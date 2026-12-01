@@ -18,6 +18,11 @@
 // - Local commands with real data only (/disk /status /limits /memory
 //   /help /model /new /scan /clear-memory /run /cancel /secrets
 //   /secret /access /gif) — never invented numbers.
+// - Codespaces quota tracker (quota.js): measured run time of this
+//   bot, bucketed by Tehran day/month into usage.json (gitignored);
+//   /limits and /status show used/remaining today and this month, the
+//   current session, days left and a daily pace. The numbers are the
+//   bot's own measured minutes, never GitHub's official quota.
 // - Live facts injected into every AI call (disk, RAM, uptime, quota,
 //   skills count, tools present/missing).
 // - Confirm / cancel / done flows for consequential actions, with an
@@ -59,6 +64,22 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawnSync } = require('node:child_process');
+const quota = require('./quota'); // Codespaces quota tracker (measured run time)
+// v3 tool modules (real tools, not reference text):
+const live = require('./live'); // search / news / weather / dollar (live data)
+const knowledge = require('./knowledge'); // research / medical / cinema / sports / radio / music
+const work = require('./work'); // anti-fake: work receipts + file verification
+const browse = require('./browse'); // headless browser (Playwright), sessions, login
+const docs = require('./docs'); // Office + PDF create/edit/search/convert
+const streamMod = require('./stream'); // group-call streaming control plane
+const games = require('./games'); // game templates + verification
+const audio = require('./audio'); // audio editing (ffmpeg/sox/Demucs)
+const dev = require('./dev'); // website + Telegram-bot scaffolding
+const media = require('./media'); // video/image tools (ffmpeg, yt-dlp, Pollinations)
+const schedule = require('./schedule'); // reminders / notes / page+price watchers
+const watchlistMod = require('./watchlist'); // per-user watchlist store
+const dates = require('./dates'); // Jalali <-> Gregorian conversion
+const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
@@ -67,7 +88,10 @@ let BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '').t
 let BOT_ID = process.env.TELEGRAM_BOT_ID ? Number(process.env.TELEGRAM_BOT_ID) : null;
 const TELEGRAM_API_BASE = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, '');
 const GEMINI_BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+// v3 model: stronger flash by default, lite as the fallback lane.
+// Env-configurable; key rotation is kept (see geminiStreamBody).
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
 // Only these Telegram user ids may use the bot (the three Hermes people).
 // Overridable via ALLOWED_USERS (comma-separated ids).
 const ALLOWED_USERS = new Set(
@@ -93,6 +117,32 @@ const SYSTEM_PROMPT = [
   'هرگز عددی را از خودت نساز؛ فقط عددهایی را بگو که در بخش «وضعیت زنده» آمده یا از خروجی واقعی دستورهاست.',
   'هرگز فهرست قابلیت‌ها را از خودت نساز؛ فقط همان دستورها و مهارت‌هایی را نام ببر که در پیام سیستم آمده‌اند.',
   'در چت آزاد می‌توانی ایموجی استفاده کنی، طبیعی و به‌اندازه؛ در پیام‌های سیستمی و دکمه‌ها ایموجی نیست.',
+  // v3 — anti-fake (hard rule, enforced in code too): only tool results
+  // are facts. If no tool ran, the task did not happen. Never describe
+  // a file you did not create. Never claim a job is done unless a real
+  // tool ran and returned success, and the output was verified on disk.
+  'فقط نتیجه‌ی ابزار واقعیت دارد. اگر ابزاری اجرا نشد، کار انجام نشده. هرگز فایلی را توصیف نکن که نساخته‌ای و هرگز کاری را «انجام شد» نگو مگر ابزار واقعی اجرا شده و موفق بوده.',
+  // v3 — tool-first + freshness: any question about a fact that can
+  // change (price, weather, news, scores, anything time-sensitive) or
+  // that you may not know must go through a live tool (search, browser
+  // or a live API) BEFORE answering, and the answer is stamped with
+  // its source and fetch time. Never answer a live question from memory.
+  'برای هر سوالی که جوابش می‌تواند عوض شود (قیمت، آب‌وهوا، خبر، نتیجه‌ی بازی، هر چیز به‌روز) یا چیزی که نمی‌دانی، اول ابزار زنده (جست‌وجو، مرورگر یا API زنده) را صدا بزن؛ بعد با ذکر منبع و زمان جواب بده. از حافظه‌ات برای سوال زنده جواب نده.',
+  // v3 — medical safety: information only. Never diagnose, never
+  // prescribe, never adjust a dose. Every medical answer carries the
+  // disclaimer that this is general information and a doctor or
+  // pharmacist must be consulted.
+  'در پزشکی فقط اطلاعات عمومی بده؛ هرگز تشخیص نده، نسخه نده، دوز را عوض نکن. هر جواب پزشکی باید این جمله را داشته باشد که اطلاعات عمومی است و باید با پزشک یا داروساز مشورت شود.',
+  // v3 — no pirated sources, ever: no Sci-Hub, no paywall bypass, no
+  // pirated IPTV, no full copyrighted audio files. Say so plainly and
+  // offer the legal alternative (abstract + official link, 30 s preview).
+  'هرگز منبع دزدی را پیشنهاد نده: نه Sci-Hub، نه دور زدن پی‌وال، نه IPTV دزدی، نه فایل کامل آهنگ دارای کپی‌رایت. رک بگو نمی‌شود و جایگزین قانونی را بده.',
+  // v3 — purchases and money: the bot prepares but never buys alone.
+  // Any purchase, paid key or money-spending needs the user's explicit
+  // yes in chat first, with the exact amount and service shown.
+  'هیچ خریدی، کلید پولی یا کاری که پول خرج می‌کند را بدون تایید صریح کاربر در چت انجام نده؛ اول مبلغ و سرویس دقیق را نشان بده و منتظر تایید بمان.',
+  // v3 — accounts: never create accounts for spam or abuse; say so plainly.
+  'هرگز برای اسپم یا سوءاستفاده حساب نساز؛ اگر خواسته شد، رک رد کن.',
 ].join(' ');
 
 const ERROR_LINE = 'یه مشکلی پیش اومد، یه دقیقه دیگه دوباره بگو.';
@@ -112,6 +162,7 @@ const UI_TEXT = {
     disk: '▤ دیسک',
     memory: '◉ حافظه',
     limits: '⊘ محدودیت‌ها',
+    quota: '◔ سهمیه',
     help: '§ راهنما',
     confirm: '✓ تایید',
     cancel: '✕ لغو',
@@ -135,6 +186,47 @@ const UI_TEXT = {
     translate: '⇄ ترجمه',
     convert: '❏ تبدیل فایل',
     terminal: '⌘ ترمینال',
+    // v3 buttons (every one routes to a real handler — see menu map in README).
+    search: '◉ جست‌وجو',
+    weather: '☁ آب‌وهوا',
+    dollar: '◈ قیمت دلار',
+    news: '✦ اخبار',
+    browser: '▣ مرورگر',
+    accounts: '⚿ حساب‌ها و ورود',
+    files: '❏ فایل و رسانه',
+    knowledge: '✦ دانش',
+    gamedev: '▣ بازی و توسعه',
+    stream: '► پخش گروهی',
+    system: '▤ سیستم',
+    home: '⌂ صفحه اصلی',
+    chat: '✦ چت و سوال',
+    live: '◉ جست‌وجوی زنده',
+    research: '✦ پژوهش',
+    medical: '✚ پزشکی',
+    cinema: '▣ سینما و تلویزیون',
+    sports: '⚽ ورزش',
+    radio: '♪ رادیو و تلویزیون',
+    music: '♫ موسیقی',
+    documents: '▤ سندها',
+    audio: '♪ صدا',
+    games: '▣ بازی‌سازی',
+    dev: '⌘ توسعه',
+    login: '⚿ ورود',
+    sessions: '⚿ نشست‌ها',
+    continueBtn: '► ادامه بده',
+    browseOpen: '▣ باز کردن صفحه',
+    streamStart: '► شروع پخش',
+    queue: '☰ صف',
+    download: '⬇ دانلود ویدیو/صدا',
+    image: '✦ ساخت عکس',
+    remind: '⏰ یادآوری',
+    watchers: '◉ دیده‌بان‌ها',
+    watchlist: '▤ فهرست تماشا',
+    date: '◔ تاریخ امروز',
+    place: '◎ مکان‌یابی',
+    speak: '♪ بخوان',
+    apitap: '⌘ ApiTap',
+    whois: '⌘ دامنه',
   },
   // Xscape-style live status: one edited message, phases that grow as
   // the work advances ([+] finished, [>] current, spinner cycles).
@@ -159,10 +251,10 @@ const UI_TEXT = {
   // name the problem AND the alternative, never a generic error.
   quotaExhausted: 'سهمیه‌ی رایگان این کلید تمام شد. جایگزین: کلید دوم را امتحان می‌کنم؛ اگر آن هم تمام شده، تا ریست سهمیه صبر کن یا یک کلید تازه از سیو مسیج سوما بده.',
   // Model picker: the models the bot can actually use on this endpoint.
-  // The first entry is whatever GEMINI_MODEL is configured to.
+  // Default is the stronger flash (v3); lite is the fallback lane.
   models: [
-    { id: 'gemini-3.5-flash-lite', label: 'Flash Lite' },
-    { id: 'gemini-2.5-flash', label: 'Flash 2.5' },
+    { id: 'gemini-2.5-flash', label: 'Flash 2.5 (پیش‌فرض)' },
+    { id: 'gemini-3.5-flash-lite', label: 'Flash Lite (جایگزین)' },
     { id: 'gemini-2.0-flash', label: 'Flash 2.0' },
   ],
   newChatDone: 'گفت‌وگوی تازه شروع شد.',
@@ -176,10 +268,10 @@ const UI_TEXT = {
   groupGrantOnly: (scopes) => `فقط دسترسی ${scopes} داری.`,
   groupGrantExpired: 'دسترسی‌ات در این گروه تمام شده.',
   fileTooBig: 'این فایل بیشتر از ۲۰ مگابایت است و تلگرام اجازه‌ی دانلود آن را به ربات نمی‌دهد.',
-  // Welcome card (Vega shape, Mini-Hermes' REAL capabilities only).
+  // Welcome card (Vega shape, Mini-Hermes' REAL v3 capabilities only).
   // Collapsed by default; the toggle button edits the message in place.
   welcomeCollapsed: '✦ سلام، من مینی‌هرمس هستم\nدستیار هوشمندت در تلگرام؛ متن، ویس، عکس یا فایل بفرست.\n\n✦ امکانات ∨\n\n► از منوی زیر شروع کن یا همین حالا بنویس.',
-  welcomeExpanded: '✦ سلام، من مینی‌هرمس هستم\nدستیار هوشمندت در تلگرام؛ متن، ویس، عکس یا فایل بفرست.\n\n✦ امکانات ∧\n• گفت‌وگو و مشاوره\n• ⇄ ترجمه و ساخت زیرنویس\n• ❏ خواندن عکس، PDF و فایل\n• ▣ دستورهای سیستمی: دیسک، وضعیت، محدودیت‌ها\n• ◉ حافظه‌ی شخصی و گفت‌وگو\n• ⁂ ذخیره‌ی امن کلیدها (فقط چت خصوصی)\n• ◫ ساخت گیف از عکس و ویدیو\n\n► از منوی زیر شروع کن یا همین حالا بنویس.',
+  welcomeExpanded: '✦ سلام، من مینی‌هرمس هستم\nدستیار هوشمندت در تلگرام؛ متن، ویس، عکس یا فایل بفرست.\n\n✦ امکانات ∧\n• گفت‌وگو و مشاوره\n• ◉ جست‌وجوی زنده، ☁ آب‌وهوا، ◈ قیمت دلار، ✦ اخبار\n• ▣ مرورگر (باز کردن صفحه، اسکرین‌شات، کنترل مرحله‌به‌مرحله)\n• ⚿ ورود به سایت‌ها (نشست ذخیره می‌شود)\n• ⇄ ترجمه و ساخت زیرنویس (واقعی، با شمارش تغییرات)\n• ❏ سندها: ورد، اکسل، پاورپوینت، PDF — ساخت، ویرایش، جست‌وجو، تبدیل\n• ♪ صدا: برش، سرعت، میکس، جداسازی وکال\n• ▣ بازی‌سازی و توسعه‌ی سایت و بات تلگرام\n• ✦ پژوهش، ✚ پزشکی، ▣ سینما، ⚽ ورزش، ♪ رادیو، ♫ موسیقی\n• ► پخش گروهی در تماس گروهی (از راه یوزربات)\n• ◫ ساخت گیف از عکس و ویدیو\n• ▣ دستورهای سیستمی: دیسک، وضعیت، محدودیت‌ها\n• ◉ حافظه‌ی شخصی و گفت‌وگو\n• ⁂ ذخیره‌ی امن کلیدها (فقط چت خصوصی)\n\n► از منوی زیر شروع کن یا همین حالا بنویس.',
   // Submenu texts — every button maps to a real handler; nothing dead.
   submenuFactory: '✄ کارخانه تولید محتوا\nبا این‌ها کار می‌کنم:\n• ✎ زیرنویس: فایل زیرنویس بفرست تا ایرادهایش را بگیرم یا اصلاحش کنم.\n• ⇄ ترجمه: متن یا فایل را بفرست تا ترجمه‌اش کنم.\n• ◫ گیف: عکس یا ویدیو بفرست تا گیف بسازم.\n• ❏ تبدیل فایل: بگو به چه قالبی تبدیل شود.',
   submenuServices: '◈ سرویس‌های هوشمند\nدستورهای زنده‌ی ربات — همه با داده‌ی واقعی:',
@@ -194,6 +286,37 @@ const UI_TEXT = {
   gifNeedMedia: 'برای ساخت گیف، عکس یا ویدیو را بفرست (ویدیو حداکثر ۱۰ ثانیه). متن روی گیف را هم بگو.',
   gifTrimmed: 'ویدیو بیشتر از ۱۰ ثانیه بود؛ ۱۰ ثانیه‌ی اول بریده شد.',
   gifNoTextTool: 'متن روی گیف گذاشته نشد (Pillow نصب نیست).',
+  // v3 — honest failure strings (exact wording, used by the router).
+  notInstalled: (tool) => `${tool} نصب نیست؛ این کار را نمی‌توانم بکنم. با setup-media-tools.sh نصبش کن.`,
+  searchFailed: 'جست‌وجو جواب نداد؛ نمی‌توانم از خودم عدد یا خبری بسازم. یک دقیقه‌ی دیگر دوباره بگو.',
+  browserNotInstalled: 'مرورگر نصب نیست؛ صفحه را نمی‌توانم باز کنم. با scripts/install-browser.sh نصبش کن.',
+  challengeHandoff: 'سایت چالش امنیتی نشان می‌دهد و من نمی‌توانم رد شوم. اسکرین‌شات را بفرستادم؛ اگر کد یا تایید می‌خواهد، خودت انجام بده و نتیجه را بگو.',
+  purchaseNeedsConfirm: 'خرید بدون تایید تو انجام نمی‌شود. مبلغ و سرویس را بگو تا تایید کنی.',
+  abuseRefusal: 'برای اسپم یا سوءاستفاده حساب نمی‌سازم.',
+  userbotNotLoggedIn: 'یوزربات وارد نشده. اول با /userbot وارد شو تا پخش ممکن شود.',
+  streamFallbackFile: 'پخش ویدیو در تماس گروهی در دسترس نیست؛ فایل را به گروه می‌فرستم.',
+  medicalDisclaimer: 'این اطلاعات عمومی است، نه تشخیص و نه نسخه؛ برای تصمیم درمانی با پزشک یا داروساز مشورت کن.',
+  // Submenu texts for the v3 sections — every button maps to a real handler.
+  submenuLive: '◉ جست‌وجوی زنده\nقیمت، آب‌وهوا، خبر و هر چیز به‌روز — از منبع زنده، با ذکر منبع و زمان:\n• بنویس «دلار چنده؟» یا «آب‌وهوای تهران»\n• بنویس «اخبار امروز» یا هر سوالی که جوابش به‌روز است',
+  submenuBrowser: '▣ مرورگر\nصفحه را باز می‌کنم، متنش را می‌خوانم و اسکرین‌شات می‌گیرم. تو مرحله‌به‌مرحله کنترل می‌کنی:\n• بنویس «باز کن <آدرس>»\n• بعد از هر مرحله «ادامه بده» یا «توقف» را بزن، یا دستور بده («کلیک کن»، «پر کن»)\n\nتلگرام مرورگر تعاملی واقعی ندارد؛ اسکرین‌شات + کنترل مرحله‌ای، معادل واقعی آن در چت است.',
+  submenuAccounts: '⚿ حساب‌ها و ورود\nبا مرورگر وارد سایت می‌شوم و نشست را ذخیره می‌کنم تا دفعه‌ی بعد دوباره وارد نشوم:\n• بنویس «وارد شو <آدرس>» — نام کاربری و رمز را همان لحظه در چت می‌دهی (ذخیره نمی‌شود، در چت برنمی‌گردد)\n• اگر سایت کد پیامک/ایمیل، کپچا یا کارت خواست، می‌ایستم و اسکرین‌شات را می‌فرستم؛ کد را خودت می‌دهی\n• خرید و کلید پولی فقط با تایید صریح تو',
+  submenuFiles: '❏ فایل و رسانه\nفایل بفرست تا کار واقعی انجام شود (هر خروجی اول روی دیسک تایید می‌شود):\n• ✎ زیرنویس: اصلاح با شمارش تغییرات\n• ❏ سند: ورد، اکسل، پاورپوینت، PDF — ساخت، ویرایش، جست‌وجو، تبدیل\n• ♪ صدا: برش، سرعت، میکس، جداسازی وکال\n• ◫ گیف از عکس و ویدیو',
+  submenuKnowledge: '✦ دانش\nاز منبع‌های آزاد و واقعی، با ذکر منبع:\n• ✦ پژوهش: مقاله و کتاب (OpenAlex، arXiv، PubMed، DOAJ)\n• ✚ پزشکی: دارو و بیماری (openFDA، MedlinePlus) — فقط اطلاعات عمومی\n• ▣ سینما: فیلم و سریال (TMDB)\n• ⚽ ورزش: نتیجه‌ی زنده و جدول (FotMob، SofaScore، ESPN)\n• ♪ رادیو و تلویزیون: همه‌ی کشورها\n• ♫ موسیقی: اطلاعات و پیش‌نمایش ۳۰ ثانیه‌ای',
+  submenuGamedev: '▣ بازی و توسعه\n• بازی HTML5 می‌سازم (دو‌بعدی و سه‌بعدی) و قبل از تحویل با node --check و مرورگر تستش می‌کنم\n• سایت کامل می‌سازم (تک‌فایل یا چندفایل) و تستش می‌کنم\n• بات تلگرام می‌سازم (اسکافلد واقعی + راهنمای BotFather)\n• بازی وب روی هر گوشی و کامپیوتری اجرا می‌شود؛ نسخه‌ی بومی (APK یا باینری) نمی‌سازم',
+  submenuStream: '► پخش گروهی\nفیلم و صدا را در تماس گروهی پخش می‌کنم (از راه یوزربات، نه Bot API):\n• بنویس «پخش کن <فایل>» در گروه\n• کنترل: توقف موقت، ادامه، توقف، صف\n• فقط وقتی یوزربات وارد شده و کداسپیس روشن است؛ کیفیت با ۲ هسته و پهنای باند محدود است',
+  submenuSystem: '▤ سیستم\nوضعیت واقعی ربات و کداسپیس:',
+  submenuChat: '✦ چت و سوال\nهر سوالی بپرس؛ اگر جوابش به‌روز است یا نمی‌دانم، اول از ابزار زنده می‌گیرم و منبع و زمان را می‌گویم.',
+  browserAskUrl: 'آدرس صفحه را بفرست؛ مثلاً «باز کن https://example.com».',
+  loginAskUrl: 'آدرس صفحه‌ی ورود را بفرست؛ مثلاً «وارد شو https://example.com/login».',
+  loginAskUser: 'نام کاربری (یا ایمیل) را بفرست.',
+  loginAskPass: 'رمز را بفرست. (رمز ذخیره نمی‌شود و در چت برنمی‌گردد.)',
+  loginAskCode: 'کد تایید را بفرست (پیامک/ایمیل).',
+  streamAskFile: 'فایل یا نام فایل را بفرست تا در تماس گروهی پخشش کنم.',
+  docAskWhat: 'چه سندی بسازم؟ مثلاً «ورد بساز با عنوان گزارش و سه خط».',
+  audioAskWhat: 'چه کاری با صدا بکنم؟ مثلاً «برش ۱۰ تا ۲۰ ثانیه» یا «سرعت ۱.۵ برابر».',
+  gameAskWhat: 'چه بازی‌ای بسازم؟ ژانر را بگو: پلتفرمر، مسابقه، پازل، تیراندازی، دونده، شبیه‌سازی (دو‌بعدی یا سه‌بعدی).',
+  siteAskWhat: 'چه سایتی بسازم؟ مثلاً «سایت معرفی» یا «وبلاگ».',
+  botAskWhat: 'نام بات را بگو تا اسکافلدش را بسازم.',
   // Auto next-step buttons (2–3, contextual, all wired). Per-task map;
   // chat answers get the quick-action row instead.
   nextSteps: {
@@ -211,11 +334,12 @@ const UI_TEXT = {
 };
 
 // Auto next-step keyboard for a task kind: max 2 rows, dismiss included.
+// Buttons carry their Bot API 9.4 style via btn().
 function nextStepsKeyboard(kind) {
   const items = UI_TEXT.nextSteps[kind] || UI_TEXT.nextSteps.fileGeneric;
   const rows = [];
   for (let i = 0; i < items.length; i += 2) {
-    rows.push(items.slice(i, i + 2).map(([text, cb]) => ({ text, callback_data: cb })));
+    rows.push(items.slice(i, i + 2).map(([text, cb]) => btn(text, cb)));
   }
   return { inline_keyboard: rows };
 }
@@ -266,7 +390,7 @@ const SKILLS = loadSkillsIndex();
 // ---------------------------------------------------------------------------
 function checkTools() {
   const out = {};
-  for (const name of ['ffmpeg', 'ffprobe', 'mediainfo', 'pdftotext', 'convert', 'gifsicle', 'python3']) {
+  for (const name of ['ffmpeg', 'ffprobe', 'mediainfo', 'pdftotext', 'convert', 'gifsicle', 'python3', 'sox', 'soffice', 'yt-dlp', 'espeak-ng', 'whois', 'node']) {
     try {
       const r = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8', timeout: 3000 });
       out[name] = !!(r.stdout && r.stdout.trim());
@@ -274,6 +398,18 @@ function checkTools() {
       out[name] = false;
     }
   }
+  // Python doc libraries + Demucs (import checks, cheap).
+  for (const mod of ['docx', 'openpyxl', 'pptx', 'pypdf', 'demucs']) {
+    try {
+      const r = spawnSync('python3', ['-c', `import ${mod}`], { encoding: 'utf8', timeout: 10000 });
+      out[`py:${mod}`] = r.status === 0;
+    } catch {
+      out[`py:${mod}`] = false;
+    }
+  }
+  // Playwright (headless browser) — resolve the package, do not launch.
+  out.playwright = !!browse.loadPlaywright();
+  out.browserShell = browse.isBrowserAvailable().available;
   return out;
 }
 const TOOLS = checkTools();
@@ -324,16 +460,27 @@ function liveFactsText() {
     ? `دیسک آزاد: ${fmtGB(d.free)} از ${fmtGB(d.total)}`
     : 'دیسک: خوانده نشد';
   const toolsLine = Object.entries(TOOLS)
-    .map(([k, v]) => `${k}: ${v ? 'نصب است' : 'نصب نیست'}`)
+    .filter(([, v]) => v)
+    .map(([k]) => k)
     .join('، ');
+  const missingLine = Object.entries(TOOLS)
+    .filter(([, v]) => !v)
+    .map(([k]) => k)
+    .join('، ');
+  const q = quota.snapshot();
+  const browserLine = TOOLS.browserShell ? 'مرورگر: نصب است' : 'مرورگر: نصب نیست';
   return [
     'وضعیت زنده‌ی ربات (اعداد واقعی، همین لحظه):',
     `${diskLine}؛ رم آزاد: ${(os.freemem() / 1073741824).toFixed(1)} GB از ${(os.totalmem() / 1073741824).toFixed(1)} GB؛`,
-    `روشن از ${Math.floor(process.uptime() / 60)} دقیقه پیش؛ مهارت‌ها: ${SKILLS.count} فایل (فقط مرجع، اجرا نمی‌شوند)؛`,
-    `ابزارها: ${toolsLine}؛`,
+    `روشن از ${Math.floor(process.uptime() / 60)} دقیقه پیش؛ مهارت‌ها: ${SKILLS.count} فایل مرجع (فقط مرجع، اجرا نمی‌شوند — ابزارهای واقعی در بخش «ابزارها» هستند)؛`,
+    `ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، قیمت دلار، مرورگر، سندها (ورد/اکسل/پاورپوینت/PDF)، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی؛`,
+    `ابزارهای نصب‌شده: ${toolsLine || 'هیچ'}؛`,
+    missingLine ? `ابزارهای نصب‌نشده: ${missingLine}؛` : '',
+    `${browserLine}؛ مدل: ${GEMINI_MODEL} (جایگزین: ${GEMINI_FALLBACK_MODEL})؛`,
     `سهمیه‌ی Codespaces: ${QUOTA.coreHoursPerMonth} core-hour در ماه، حدود ${QUOTA.hoursPerDay2Core} ساعت در روز روی ۲ هسته، توقف خودکار پس از ${QUOTA.idleStopMinutesDefault} دقیقه بیکاری.`,
+    `سهمیه (زمان روشن بودن ربات): امروز ${quota.fmtDuration(q.dayRemaining)} مانده، این ماه ${quota.fmtDuration(q.monthRemaining)} مانده.`,
     'اگر ابزاری نصب نیست، بگو نصب نیست و وانمود نکن کار انجام شده.',
-  ].join(' ');
+  ].filter(Boolean).join(' ');
 }
 
 function matchSkills(text) {
@@ -808,19 +955,55 @@ function turnsStored(chatId, userId) {
 
 // Welcome-card button grid: full-width stacked rows, symbol + short
 // label, 1–2 per row. Every button maps to a real handler; the Language
-// button is deliberately OMITTED (no fa/en toggle is implemented).
-// Button colours come from the user's client theme — the Bot API has
-// NO button-colour control, so colours are never chased.
+// Button colours — Bot API 9.4 inline button styles (user order v3).
+// success (green) = confirm / continue / positive; danger (red) =
+// stop / cancel / delete / destructive; primary (blue) = main
+// navigation and default actions; no style = the rest.
+// NOTE: clients render styles differently — Telegram Web renders
+// `success` as blue (same as `primary`), Android renders it green;
+// `danger` renders red on both. The phone is the decider for colours.
+// styleForCallback() is the single source of truth; the test suite
+// asserts every menu button carries its intended style.
+function styleForCallback(cb) {
+  const d = String(cb || '');
+  if (/^confirm:[^:]+:yes$/.test(d)) return 'success';
+  if (/^browser:continue$/.test(d)) return 'success';
+  if (/^task:[^:]+:resume$/.test(d)) return 'success';
+  if (/^stream:(start|resume)$/.test(d)) return 'success';
+  if (/^retry:/.test(d)) return 'success';
+  if (/^file:(fix|gif|sync)$/.test(d)) return 'success';
+  if (/^stream:stop$/.test(d) || /^task:[^:]+:stop$/.test(d)) return 'danger';
+  if (d === 'dismiss' || /^confirm:[^:]+:no$/.test(d)) return 'danger';
+  if (/^grant:revoke:/.test(d)) return 'danger';
+  if (/^menu:/.test(d) || /^cmd:/.test(d) || /^model:set:/.test(d)) return 'primary';
+  if (/^welcome:/.test(d)) return 'primary';
+  if (/^confirm:[^:]+:edit$/.test(d)) return 'primary';
+  if (/^factory:/.test(d) || /^tools:/.test(d)) return 'primary';
+  return undefined;
+}
+
+function btn(text, cb) {
+  const b = { text, callback_data: cb };
+  const s = styleForCallback(cb);
+  if (s) b.style = s;
+  return b;
+}
+// v3 menu — every button routes to a real handler (see the menu map
+// in README.md). Sections are the bot's REAL capabilities only; the
+// 130 reference skill files are never listed as if they worked.
+// All buttons carry their Bot API 9.4 style via btn().
 function mainMenuKeyboard() {
   const b = UI_TEXT.buttons;
   return {
     inline_keyboard: [
-      [{ text: '§ راهنما و قوانین', callback_data: 'menu:help' }],
-      [{ text: b.factory, callback_data: 'menu:factory' }],
-      [{ text: b.services, callback_data: 'menu:services' }],
-      [{ text: b.tools, callback_data: 'menu:tools' }, { text: b.memory, callback_data: 'menu:memory' }],
-      [{ text: b.addGroup, callback_data: 'menu:addgroup' }],
-      [{ text: b.support, callback_data: 'menu:support' }],
+      [btn('§ راهنما و قوانین', 'menu:help')],
+      [btn(b.chat, 'menu:chat')],
+      [btn(b.live, 'menu:live'), btn(b.browser, 'menu:browser')],
+      [btn(b.accounts, 'menu:accounts'), btn(b.files, 'menu:files')],
+      [btn(b.knowledge, 'menu:knowledge'), btn(b.gamedev, 'menu:gamedev')],
+      [btn(b.stream, 'menu:stream'), btn(b.system, 'menu:system')],
+      [btn(b.memory, 'menu:memory'), btn(b.quota, 'menu:quota')],
+      [btn(b.addGroup, 'menu:addgroup'), btn(b.support, 'menu:support')],
     ],
   };
 }
@@ -829,49 +1012,203 @@ function mainMenuKeyboard() {
 // (Telegram has no native collapsible sections — the toggle edits the
 // message in place), then the same grid.
 function welcomeKeyboard(expanded) {
-  const rows = [[{ text: expanded ? '✦ امکانات ∧' : '✦ امکانات ∨', callback_data: 'welcome:toggle' }]];
+  const rows = [[btn(expanded ? '✦ امکانات ∧' : '✦ امکانات ∨', 'welcome:toggle')]];
   for (const row of mainMenuKeyboard().inline_keyboard) rows.push(row);
   return { inline_keyboard: rows };
 }
 
+// Back + Home row — every v3 screen carries it (edit-in-place rule).
+function backHomeKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [[btn(b.back, 'menu:back'), btn(b.home, 'menu:home')]] };
+}
+
 function backKeyboard() {
-  return { inline_keyboard: [[{ text: UI_TEXT.buttons.back, callback_data: 'menu:back' }]] };
+  return backHomeKeyboard();
+}
+
+// Section keyboards (each button = a real handler in handleCallbackQuery).
+function liveKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.dollar, 'live:dollar'), btn(b.weather, 'live:weather:تهران')],
+    [btn(b.news, 'live:news')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function browserKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.browseOpen, 'browse:open'), btn(b.sessions, 'browse:sessions')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function accountsKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.login, 'login:start'), btn(b.sessions, 'login:sessions')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function filesKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.subtitle, 'factory:subtitle'), btn(b.translate, 'factory:translate')],
+    [btn(b.gif, 'factory:gif'), btn(b.convert, 'factory:convert')],
+    [btn(b.documents, 'menu:documents'), btn(b.audio, 'menu:audio')],
+    [btn(b.download, 'cmd:download'), btn(b.image, 'cmd:image')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function knowledgeKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.research, 'menu:research'), btn(b.medical, 'menu:medical')],
+    [btn(b.cinema, 'menu:cinema'), btn(b.sports, 'menu:sports')],
+    [btn(b.radio, 'menu:radio'), btn(b.music, 'menu:music')],
+    [btn(b.place, 'cmd:place'), btn(b.date, 'cmd:date')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function gamedevKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.games, 'menu:games'), btn(b.dev, 'menu:dev')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function streamKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.streamStart, 'stream:start'), btn(b.queue, 'stream:queue')],
+    [btn(b.pause, 'stream:pause'), btn(b.resume, 'stream:resume'), btn(b.stop, 'stream:stop')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
+}
+
+function systemKeyboard() {
+  const b = UI_TEXT.buttons;
+  return { inline_keyboard: [
+    [btn(b.status, 'menu:status'), btn(b.disk, 'menu:disk')],
+    [btn(b.memory, 'menu:memory'), btn(b.limits, 'menu:limits')],
+    [btn(b.model, 'menu:model'), btn(b.quota, 'menu:quota')],
+    [btn(b.remind, 'cmd:remind'), btn(b.watchlist, 'cmd:watchlist')],
+    [btn(b.watchers, 'cmd:watchers')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
+  ] };
 }
 
 function factoryKeyboard() {
   const b = UI_TEXT.buttons;
   return { inline_keyboard: [
-    [{ text: b.subtitle, callback_data: 'factory:subtitle' }, { text: b.translate, callback_data: 'factory:translate' }],
-    [{ text: b.gif, callback_data: 'factory:gif' }, { text: b.convert, callback_data: 'factory:convert' }],
-    [{ text: b.back, callback_data: 'menu:back' }],
+    [btn(b.subtitle, 'factory:subtitle'), btn(b.translate, 'factory:translate')],
+    [btn(b.gif, 'factory:gif'), btn(b.convert, 'factory:convert')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
   ] };
 }
 
 function servicesKeyboard() {
   const b = UI_TEXT.buttons;
   return { inline_keyboard: [
-    [{ text: b.status, callback_data: 'menu:status' }, { text: b.disk, callback_data: 'menu:disk' }],
-    [{ text: b.memory, callback_data: 'menu:memory' }, { text: b.limits, callback_data: 'menu:limits' }],
-    [{ text: b.model, callback_data: 'menu:model' }],
-    [{ text: b.back, callback_data: 'menu:back' }],
+    [btn(b.status, 'menu:status'), btn(b.disk, 'menu:disk')],
+    [btn(b.memory, 'menu:memory'), btn(b.limits, 'menu:limits')],
+    [btn(b.model, 'menu:model')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
   ] };
 }
 
 function toolsKeyboard() {
   const b = UI_TEXT.buttons;
   return { inline_keyboard: [
-    [{ text: b.disk, callback_data: 'menu:disk' }, { text: b.status, callback_data: 'menu:status' }],
-    [{ text: b.limits, callback_data: 'menu:limits' }, { text: b.terminal, callback_data: 'tools:terminal' }],
-    [{ text: b.back, callback_data: 'menu:back' }],
+    [btn(b.disk, 'menu:disk'), btn(b.status, 'menu:status')],
+    [btn(b.limits, 'menu:limits'), btn(b.terminal, 'tools:terminal')],
+    [btn(b.back, 'menu:back'), btn(b.home, 'menu:home')],
   ] };
 }
 
+// ---------------------------------------------------------------------------
+// Edit-in-place panels: one live panel per conversation. showPanel edits
+// the SAME message; the stack remembers where Back goes. A new message
+// is sent ONLY when a step genuinely needs its own (file delivery,
+// long answer, progress panel).
+// ---------------------------------------------------------------------------
+const panelStacks = new Map(); // chatId -> [screenKey, ...]
+
+function panelScreen(key, chatId, userId) {
+  const b = UI_TEXT.buttons;
+  switch (key) {
+    case 'home': return { text: UI_TEXT.welcomeCollapsed, replyMarkup: welcomeKeyboard(false) };
+    case 'help': return { text: helpText(), replyMarkup: nextStepsKeyboard('help') };
+    case 'chat': return { text: UI_TEXT.submenuChat, replyMarkup: backHomeKeyboard() };
+    case 'live': return { text: UI_TEXT.submenuLive, replyMarkup: liveKeyboard() };
+    case 'browser': return { text: UI_TEXT.submenuBrowser, replyMarkup: browserKeyboard() };
+    case 'accounts': return { text: UI_TEXT.submenuAccounts, replyMarkup: accountsKeyboard() };
+    case 'files': return { text: UI_TEXT.submenuFiles, replyMarkup: filesKeyboard() };
+    case 'knowledge': return { text: UI_TEXT.submenuKnowledge, replyMarkup: knowledgeKeyboard() };
+    case 'gamedev': return { text: UI_TEXT.submenuGamedev, replyMarkup: gamedevKeyboard() };
+    case 'stream': return { text: UI_TEXT.submenuStream, replyMarkup: streamKeyboard() };
+    case 'system': return { text: UI_TEXT.submenuSystem, replyMarkup: systemKeyboard() };
+    case 'factory': return { text: UI_TEXT.submenuFactory, replyMarkup: factoryKeyboard() };
+    case 'services': return { text: UI_TEXT.submenuServices, replyMarkup: servicesKeyboard() };
+    case 'tools': return { text: UI_TEXT.submenuTools, replyMarkup: toolsKeyboard() };
+    case 'memory': return { text: memoryText(chatId, userId), replyMarkup: nextStepsKeyboard('memory') };
+    case 'status': return { text: statusText(), replyMarkup: nextStepsKeyboard('status') };
+    case 'disk': return { text: diskText(), replyMarkup: nextStepsKeyboard('disk') };
+    case 'limits': case 'quota': return { text: limitsText(), replyMarkup: nextStepsKeyboard('limits') };
+    case 'model': return { text: modelPickerText(userModel(userId)), replyMarkup: modelPickerKeyboard(userModel(userId)) };
+    case 'addgroup': return { text: UI_TEXT.submenuAddGroup, replyMarkup: backHomeKeyboard() };
+    case 'support': return { text: UI_TEXT.submenuSupport, replyMarkup: backHomeKeyboard() };
+    case 'documents': return { text: UI_TEXT.docAskWhat, replyMarkup: backHomeKeyboard() };
+    case 'audio': return { text: UI_TEXT.audioAskWhat, replyMarkup: backHomeKeyboard() };
+    case 'research': return { text: '✦ پژوهش\nموضوع مقاله یا کتاب را بنویس؛ از OpenAlex، arXiv، PubMed و DOAJ می‌گردم و با منبع و لینک می‌گویم.', replyMarkup: backHomeKeyboard() };
+    case 'medical': return { text: '✚ پزشکی\nنام دارو یا بیماری را بنویس؛ از openFDA و MedlinePlus اطلاعات می‌گیرم.\n' + UI_TEXT.medicalDisclaimer, replyMarkup: backHomeKeyboard() };
+    case 'cinema': return { text: '▣ سینما و تلویزیون\nنام فیلم یا سریال را بنویس؛ از TMDB جزئیات، بازیگران، امتیاز و ترند را می‌گیرم. «ترند امروز» هم بگو.', replyMarkup: backHomeKeyboard() };
+    case 'sports': return { text: '⚽ ورزش\nلیگ یا تیم را بنویس؛ نتیجه‌ی زنده، جدول و خبر را از FotMob، SofaScore و ESPN می‌گیرم (با ذکر منبع و زمان).', replyMarkup: backHomeKeyboard() };
+    case 'radio': return { text: '♪ رادیو و تلویزیون\nنام ایستگاه یا کشور را بنویس؛ از radio-browser (همه‌ی کشورها) جست‌وجو می‌کنم و لینک پخش را می‌دهم.', replyMarkup: backHomeKeyboard() };
+    case 'music': return { text: '♫ موسیقی\nنام آهنگ، خواننده یا آلبوم را بنویس؛ از MusicBrainz و iTunes اطلاعات و پیش‌نمایش ۳۰ ثانیه‌ای می‌گیرم. فایل کامل دارای کپی‌رایت را نمی‌دهم.', replyMarkup: backHomeKeyboard() };
+    case 'games': return { text: UI_TEXT.gameAskWhat, replyMarkup: backHomeKeyboard() };
+    case 'dev': return { text: '⌘ توسعه\nچه بسازم؟ «سایت» یا «بات تلگرام» را بگو و نامش را بده؛ کد واقعی می‌سازم و قبل از تحویل تستش می‌کنم. دیپلوی فقط با تایید صریح تو.', replyMarkup: backHomeKeyboard() };
+    default: return null;
+  }
+}
+
+async function showPanel(chatId, messageId, key, userId) {
+  const screen = panelScreen(key, chatId, userId);
+  if (!screen) return false;
+  const stack = panelStacks.get(chatId) || [];
+  if (stack[stack.length - 1] !== key) stack.push(key);
+  panelStacks.set(chatId, stack);
+  await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
+  return true;
+}
+
+async function panelBack(chatId, messageId, userId) {
+  const stack = panelStacks.get(chatId) || [];
+  stack.pop();
+  const prev = stack.length ? stack[stack.length - 1] : 'home';
+  panelStacks.set(chatId, stack);
+  const screen = panelScreen(prev, chatId, userId);
+  if (!screen) return false;
+  await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
+  return true;
+}
+
+async function panelHome(chatId, messageId, userId) {
+  panelStacks.set(chatId, ['home']);
+  const screen = panelScreen('home', chatId, userId);
+  await editHtml(chatId, messageId, screen.text, screen.replyMarkup);
+  return true;
+}
+
 function modelPickerKeyboard(currentModel) {
-  const rows = UI_TEXT.models.map((m) => [{
-    text: (m.id === currentModel ? '✓ ' : '') + m.label,
-    callback_data: `model:set:${m.id}`,
-  }]);
-  rows.push([{ text: UI_TEXT.buttons.dismiss, callback_data: 'dismiss' }]);
+  const rows = UI_TEXT.models.map((m) => [btn((m.id === currentModel ? '✓ ' : '') + m.label, `model:set:${m.id}`)]);
+  rows.push([btn(UI_TEXT.buttons.dismiss, 'dismiss')]);
   return { inline_keyboard: rows };
 }
 
@@ -886,15 +1223,15 @@ function confirmKeyboard(id) {
   const b = UI_TEXT.buttons;
   return {
     inline_keyboard: [[
-      { text: b.confirm, callback_data: `confirm:${id}:yes` },
-      { text: b.edit, callback_data: `confirm:${id}:edit` },
-      { text: b.cancel, callback_data: `confirm:${id}:no` },
+      btn(b.confirm, `confirm:${id}:yes`),
+      btn(b.edit, `confirm:${id}:edit`),
+      btn(b.cancel, `confirm:${id}:no`),
     ]],
   };
 }
 
 function stopKeyboard(id) {
-  return { inline_keyboard: [[{ text: UI_TEXT.buttons.stop, callback_data: `task:${id}:stop` }]] };
+  return { inline_keyboard: [[btn(UI_TEXT.buttons.stop, `task:${id}:stop`)]] };
 }
 
 // Universal task control bar: running -> [توقف موقت][توقف],
@@ -902,8 +1239,8 @@ function stopKeyboard(id) {
 function taskControlKeyboard(id, paused) {
   const b = UI_TEXT.buttons;
   const row = paused
-    ? [{ text: b.resume, callback_data: `task:${id}:resume` }, { text: b.stop, callback_data: `task:${id}:stop` }]
-    : [{ text: b.pause, callback_data: `task:${id}:pause` }, { text: b.stop, callback_data: `task:${id}:stop` }];
+    ? [btn(b.resume, `task:${id}:resume`), btn(b.stop, `task:${id}:stop`)]
+    : [btn(b.pause, `task:${id}:pause`), btn(b.stop, `task:${id}:stop`)];
   return { inline_keyboard: [row] };
 }
 
@@ -1115,6 +1452,8 @@ function statusText() {
     `مهارت‌ها: <code>${SKILLS.count}</code> فایل`,
     `ابزارها: ${toolsLine}`,
     'پولینگ: <code>فعال</code>',
+    '',
+    quotaBlockText(),
   ].join('\n');
 }
 
@@ -1127,7 +1466,28 @@ function limitsText() {
     `دیسک: <code>${QUOTA.diskGB} GB</code>؛ رم: <code>${QUOTA.ramGB} GB</code>`,
     'کارتی ثبت نیست، پس هزینه‌ی غافلگیرکننده‌ای نیست؛ وقتی سهمیه تمام شود، کداسپیس تا ماه بعد روشن نمی‌شود.',
     'ربات فقط وقتی کداسپیس روشن است زنده است؛ خودش نمی‌تواند خودش را روشن کند.',
+    '',
+    quotaBlockText(),
   ].join('\n');
+}
+
+// Quota block: measured run time of this bot (quota.js), shared by
+// /limits and /status and the «سهمیه» menu button. The figures are the
+// bot's own measured minutes, not GitHub's official remaining quota —
+// the disclaimer line says so in the message itself.
+function quotaBlockText() {
+  const s = quota.snapshot();
+  const lines = [
+    '<b>◔ سهمیه (زمان روشن بودن ربات):</b>',
+    `امروز: <code>${quota.fmtDuration(s.dayUsed)}</code> استفاده شده، <code>${quota.fmtDuration(s.dayRemaining)}</code> مانده (سقف <code>${quota.fmtDuration(s.dailyBudgetMin)}</code>)`,
+    `این ماه: <code>${quota.fmtDuration(s.monthUsed)}</code> استفاده شده، <code>${quota.fmtDuration(s.monthRemaining)}</code> مانده (سقف <code>${quota.fmtDuration(s.monthlyBudgetMin)}</code>)`,
+    `نشست فعلی: <code>${quota.fmtDuration(s.sessionMin)}</code>`,
+    `روزهای مانده‌ی ماه: <code>${s.daysLeft}</code> روز — برای رسیدن تا آخر ماه، روزی حدود <code>${quota.fmtDuration(s.paceMinPerDay)}</code>`,
+  ];
+  if (s.dayWarn) lines.push('! هشدار: سهمیه‌ی امروزت کمتر از ۱۵ دقیقه مانده.');
+  if (s.monthWarn) lines.push('! هشدار: سهمیه‌ی این ماهت کمتر از ۵ ساعت مانده.');
+  lines.push('این عددها زمان اندازه‌گیری‌شده‌ی روشن بودن همین ربات‌اند، نه سهمیه‌ی واقعی گیت‌هاب؛ اگر کداسپیس برای کار دیگری هم روشن بوده، سهمیه‌ی واقعی کمتر است.');
+  return lines.join('\n');
 }
 
 function memoryText(chatId, userId) {
@@ -1165,12 +1525,51 @@ const COMMANDS = [
   { name: 'secret', desc: 'گرفتن یک کلید ذخیره‌شده: /secret <نام>' },
   { name: 'access', desc: 'دسترسی‌های گروه (فقط مالک، در گروه)' },
   { name: 'gif', desc: 'ساخت گیف از عکس یا ویدیو (با متن فارسی)' },
+  // v3 commands — each maps to a real tool handler below.
+  { name: 'search', desc: 'جست‌وجوی زنده: /search <سوال>' },
+  { name: 'weather', desc: 'آب‌وهوا: /weather <شهر>' },
+  { name: 'dollar', desc: 'قیمت دلار (منبع + زمان)' },
+  { name: 'news', desc: 'اخبار امروز' },
+  { name: 'browse', desc: 'باز کردن صفحه با مرورگر: /browse <آدرس>' },
+  { name: 'login', desc: 'ورود به سایت با مرورگر: /login <آدرس>' },
+  { name: 'stream', desc: 'پخش گروهی: /stream <فایل> (در گروه)' },
+  { name: 'research', desc: 'جست‌وجوی مقاله و کتاب: /research <موضوع>' },
+  { name: 'drug', desc: 'اطلاعات دارو: /drug <نام دارو>' },
+  { name: 'movie', desc: 'اطلاعات فیلم/سریال: /movie <نام>' },
+  { name: 'scores', desc: 'نتیجه‌ی زنده‌ی فوتبال: /scores <لیگ>' },
+  { name: 'radio', desc: 'جست‌وجوی ایستگاه رادیو: /radio <نام>' },
+  { name: 'music', desc: 'جست‌وجوی آهنگ/خواننده: /music <نام>' },
+  { name: 'doc', desc: 'ساخت سند: /doc <docx|xlsx|pptx|pdf> <عنوان>' },
+  { name: 'game', desc: 'ساخت بازی: /game <ژانر>' },
+  { name: 'site', desc: 'ساخت سایت: /site <نام>' },
+  { name: 'bot', desc: 'ساخت اسکافلد بات تلگرام: /bot <نام>' },
+  { name: 'userbot', desc: 'وضعیت یوزربات و راه ورود آن: /userbot' },
+  { name: 'readpage', desc: 'خواندن متن صفحه: /readpage <آدرس>' },
+  { name: 'config', desc: 'ساخت پیکربندی: /config <devcontainer|env|workflow> <نام>' },
+  { name: 'arxiv', desc: 'جست‌وجوی پیش‌چاپ: /arxiv <موضوع>' },
+  { name: 'pubmed', desc: 'جست‌وجوی مقاله‌ی پزشکی: /pubmed <موضوع>' },
+  { name: 'download', desc: 'دانلود ویدیو/صدا: /download <آدرس>' },
+  { name: 'image', desc: 'ساخت عکس: /image <موضوع>' },
+  { name: 'remind', desc: 'یادآوری: /remind <دقیقه> <متن>' },
+  { name: 'reminders', desc: 'فهرست یادآوری‌ها' },
+  { name: 'cancelremind', desc: 'لغو یادآوری: /cancelremind <شناسه>' },
+  { name: 'note', desc: 'یادداشت: /note <متن>' },
+  { name: 'notes', desc: 'فهرست یادداشت‌ها' },
+  { name: 'watch', desc: 'دیده‌بان صفحه: /watch <آدرس>' },
+  { name: 'watchers', desc: 'فهرست دیده‌بان‌ها' },
+  { name: 'unwatch', desc: 'حذف دیده‌بان: /unwatch <شناسه>' },
+  { name: 'watchlist', desc: 'فهرست تماشا: /watchlist add <نام> | done <نام> | del <نام>' },
+  { name: 'date', desc: 'تاریخ امروز (میلادی + جلالی) یا تبدیل تاریخ' },
+  { name: 'place', desc: 'مکان‌یابی: /place <نام مکان>' },
+  { name: 'speak', desc: 'خواندن بلند متن: /speak <متن>' },
+  { name: 'apitap', desc: 'ApiTap: /apitap discover <آدرس>' },
+  { name: 'whois', desc: 'اطلاعات دامنه: /whois <دامنه>' },
 ];
 
 function helpText() {
   const lines = ['<b>§ راهنما — دستورهای واقعی ربات:</b>'];
   for (const c of COMMANDS) lines.push(`<code>/${c.name}</code> — ${c.desc}`);
-  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل مرجع (زیرنویس، ترجمه، فیلم و بقیه — فقط مرجع، اجرا نمی‌شوند).`);
+  lines.push(`مهارت‌ها: <code>${SKILLS.count}</code> فایل مرجع (فقط مرجع، اجرا نمی‌شوند). ابزارهای واقعی: جست‌وجوی زنده، آب‌وهوا، دلار، مرورگر، سندها، صدا، بازی‌سازی، توسعه، پژوهش، پزشکی، سینما، ورزش، رادیو، موسیقی، پخش گروهی.`);
   lines.push('ذخیره‌ی کلید: «ذخیره <code>نام</code>: <code>مقدار</code>» — فقط در چت خصوصی.');
   lines.push('فایل بفرست تا بخوانمش: عکس، ویس، ویدیو، سند — تا <code>۲۰ مگابایت</code>.');
   lines.push('در چت خصوصی هر پیامی جواب داده می‌شود؛ در گروه فقط با منشن، ریپلای یا صدا زدن نام من (هرمس / مینی هرمس / مینی)، و فقط برای مالک یا کسانی که مالک به آن‌ها دسترسی داده.');
@@ -1193,10 +1592,11 @@ const pendingActions = new Map(); // id -> { kind, userId, chatId, messageId }
 function confirmTextFor(kind, detail) {
   const note = detail ? `\nیادداشت: ${escapeHtml(detail)}` : '';
   if (kind === 'clear-memory') return `<b>حافظه‌ی گفت‌وگوی تو پاک شود؟</b>\nاین کار برگشت ندارد.${note}`;
+  if (kind === 'purchase') return `<b>خرید انجام شود؟</b>${note}\nبدون تایید تو هیچ پولی جابه‌جا نمی‌شود.`;
   return `این کار انجام شود؟${note}`;
 }
 
-async function createConfirm(msg, kind, detail) {
+async function createConfirm(msg, kind, detail, extra = {}) {
   const id = `p${Date.now()}-${++pendingCounter}`;
   const sent = await sendHtml(msg.chat.id, {
     text: confirmTextFor(kind, detail),
@@ -1205,6 +1605,7 @@ async function createConfirm(msg, kind, detail) {
   });
   pendingActions.set(id, {
     id, kind, detail: detail || '', userId: msg.from?.id || 0, chatId: msg.chat.id, messageId: sent.message_id,
+    ...extra,
   });
   setTimeout(() => {
     const p = pendingActions.get(id);
@@ -1396,10 +1797,18 @@ function parseCommand(text) {
   return { name, args };
 }
 
-async function handleLocalCommand(msg, name, args) {
+async function handleLocalCommand(msg, name, args, opts = {}) {
   const chatId = msg.chat.id;
   const userId = msg.from?.id || 0;
-  const send = (text, replyMarkup) => {
+  // v3 edit-in-place: when a callback invoked this command, EDIT the
+  // same message instead of sending a new one. (Scan keeps its own
+  // progress message — it genuinely needs one.)
+  const editMessageId = opts.editMessageId || null;
+  const send = async (text, replyMarkup) => {
+    if (editMessageId) {
+      await editHtml(chatId, editMessageId, text, replyMarkup);
+      return { message_id: editMessageId };
+    }
     const body = { text, reply_to_message_id: msg.message_id };
     if (replyMarkup) body.reply_markup = replyMarkup;
     return sendHtml(chatId, body);
@@ -1530,9 +1939,1090 @@ async function handleLocalCommand(msg, name, args) {
       await send(`کلید ${label}:\n${value}`);
       return true;
     }
+    case 'search':
+      await handleLiveSearch(chatId, userId, args, editMessageId);
+      return true;
+    case 'weather':
+      await handleLiveWeather(chatId, userId, args || 'تهران', editMessageId);
+      return true;
+    case 'dollar':
+      await handleLiveDollar(chatId, userId, editMessageId);
+      return true;
+    case 'news':
+      await handleLiveNews(chatId, userId, args, editMessageId);
+      return true;
+    case 'browse':
+      await startBrowserSession(chatId, userId, args);
+      return true;
+    case 'login':
+      await startLoginFlow(chatId, userId, args);
+      return true;
+    case 'stream':
+      await handleStreamCommand(chatId, userId, args, msg);
+      return true;
+    case 'research':
+      await handleResearch(chatId, userId, args);
+      return true;
+    case 'drug':
+      await handleDrug(chatId, userId, args);
+      return true;
+    case 'movie':
+      await handleMovie(chatId, userId, args);
+      return true;
+    case 'scores':
+      await handleScores(chatId, userId, args);
+      return true;
+    case 'radio':
+      await handleRadio(chatId, userId, args);
+      return true;
+    case 'music':
+      await handleMusic(chatId, userId, args);
+      return true;
+    case 'doc':
+      await handleDocCommand(chatId, userId, args);
+      return true;
+    case 'game':
+      await handleGameCommand(chatId, userId, args);
+      return true;
+    case 'site':
+      await handleSiteCommand(chatId, userId, args);
+      return true;
+    case 'bot':
+      await handleBotCommand(chatId, userId, args);
+      return true;
+    case 'userbot':
+      await handleUserbotCommand(chatId, userId, args);
+      return true;
+    case 'readpage':
+      await handleReadPageCommand(chatId, userId, args);
+      return true;
+    case 'config':
+      await handleConfigCommand(chatId, userId, args);
+      return true;
+    case 'arxiv':
+      await handleArxivCommand(chatId, userId, args);
+      return true;
+    case 'pubmed':
+      await handlePubMedCommand(chatId, userId, args);
+      return true;
+    case 'download':
+      await handleDownloadCommand(chatId, userId, args);
+      return true;
+    case 'image':
+      await handleImageCommand(chatId, userId, args);
+      return true;
+    case 'remind':
+      await handleRemindCommand(chatId, userId, args);
+      return true;
+    case 'reminders':
+      await handleRemindersCommand(chatId, userId);
+      return true;
+    case 'cancelremind':
+      await handleCancelRemindCommand(chatId, userId, args);
+      return true;
+    case 'note':
+      await handleNoteCommand(chatId, userId, args);
+      return true;
+    case 'notes':
+      await handleNotesCommand(chatId, userId);
+      return true;
+    case 'watch':
+      await handleWatchCommand(chatId, userId, args);
+      return true;
+    case 'watchers':
+      await handleWatchersCommand(chatId, userId);
+      return true;
+    case 'unwatch':
+      await handleUnwatchCommand(chatId, userId, args);
+      return true;
+    case 'watchlist':
+      await handleWatchlistCommand(chatId, userId, args);
+      return true;
+    case 'date':
+      await handleDateCommand(chatId, userId, args);
+      return true;
+    case 'place':
+      await handlePlaceCommand(chatId, userId, args);
+      return true;
+    case 'speak':
+      await handleSpeakCommand(chatId, userId, args);
+      return true;
+    case 'apitap':
+      await handleApitapCommand(chatId, userId, args);
+      return true;
+    case 'whois':
+      await handleWhoisCommand(chatId, userId, args);
+      return true;
     default:
       return false; // unknown command: the caller answers deterministically, never the AI
   }
+}
+
+// ---------------------------------------------------------------------------
+// v3 handlers — live tools, browser sessions, login flows, stream,
+// research / medical / cinema / sports / radio / music, docs, games, dev.
+// Every answer from a live tool is stamped with source + fetch time
+// (freshness rule); every failure is said plainly, never invented.
+// ---------------------------------------------------------------------------
+
+async function answerWith(chatId, text, editMessageId, replyMarkup) {
+  if (editMessageId) {
+    await editHtml(chatId, editMessageId, text, replyMarkup);
+    return;
+  }
+  await sendHtml(chatId, { text, reply_markup: replyMarkup });
+}
+
+// --- Live answers ----------------------------------------------------------
+
+async function handleLiveSearch(chatId, userId, query, editMessageId) {
+  const q = (query || '').trim();
+  if (!q) { await answerWith(chatId, 'چه چیزی را جست‌وجو کنم؟', editMessageId); return; }
+  const r = await live.searchWeb(q);
+  if (!r.ok || !r.results || !r.results.length) {
+    await answerWith(chatId, UI_TEXT.searchFailed, editMessageId);
+    return;
+  }
+  const lines = [`<b>◉ جست‌وجو:</b> ${escapeHtml(q)}`];
+  for (const res of r.results.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(res.title || '')}</b>${res.snippet ? `\n  ${escapeHtml(res.snippet)}` : ''}\n  ${escapeHtml(res.url || '')}`);
+  }
+  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
+async function handleLiveWeather(chatId, userId, city, editMessageId) {
+  const r = await live.getWeather(city || 'تهران');
+  if (!r.ok) {
+    await answerWith(chatId, `آب‌وهوا خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
+    return;
+  }
+  const lines = [
+    `<b>☁ آب‌وهوای ${escapeHtml(r.city)}${r.country ? `، ${escapeHtml(r.country)}` : ''}:</b>`,
+    `دما: <code>${r.temperature}°C</code> — ${escapeHtml(r.description || '')}`,
+    `رطوبت: <code>${r.humidity}٪</code> — باد: <code>${r.windKmh} km/h</code>`,
+    `\nمنبع: Open-Meteo — ${live.tehranNow()}`,
+  ];
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
+async function handleLiveDollar(chatId, userId, editMessageId) {
+  const r = await live.getDollarPrice();
+  if (!r.ok) {
+    await answerWith(chatId, `قیمت دلار خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
+    return;
+  }
+  const lines = [
+    '<b>◈ قیمت دلار (بازار آزاد تهران):</b>',
+    `قیمت: <code>${r.priceToman.toLocaleString('en-US')} تومان</code> (<code>${r.priceRial.toLocaleString('en-US')} ریال</code>)`,
+    `باز: <code>${r.openRial.toLocaleString('en-US')}</code> — کمترین: <code>${r.lowRial.toLocaleString('en-US')}</code> — بیشترین: <code>${r.highRial.toLocaleString('en-US')}</code>`,
+    `تغییر: <code>${r.changeRial.toLocaleString('en-US')}</code> (${escapeHtml(r.changePct || '')})`,
+    `تاریخ: <code>${escapeHtml(r.dateGregorian || '')}</code> (${escapeHtml(r.dateJalali || '')})`,
+    `\nمنبع: TGJU — ${live.tehranNow()}`,
+  ];
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
+async function handleLiveNews(chatId, userId, topic, editMessageId) {
+  const r = await live.searchNews(topic || 'ایران');
+  if (!r.ok || !r.results || !r.results.length) {
+    await answerWith(chatId, UI_TEXT.searchFailed, editMessageId);
+    return;
+  }
+  const lines = [`<b>✦ اخبار${topic ? ` — ${escapeHtml(topic)}` : ''}:</b>`];
+  for (const res of r.results.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(res.title || '')}</b>${res.snippet ? `\n  ${escapeHtml(res.snippet)}` : ''}\n  ${escapeHtml(res.url || '')}`);
+  }
+  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
+// --- Knowledge answers -----------------------------------------------------
+
+async function handleResearch(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'موضوع مقاله یا کتاب را بنویس؛ مثلاً «/research یادگیری ماشین».' }); return; }
+  const r = await knowledge.searchPapers(q);
+  if (!r.ok || !r.papers || !r.papers.length) {
+    await sendHtml(chatId, { text: `مقاله‌ای پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>✦ پژوهش — ${escapeHtml(q)}:</b>`];
+  for (const p of r.papers.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(p.title || '')}</b>\n  ${escapeHtml((p.authors || []).join('، '))}${p.year ? ` — ${p.year}` : ''} — ${escapeHtml(p.source || r.source)}${p.url ? `\n  ${escapeHtml(p.url)}` : ''}`);
+  }
+  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}`);
+  lines.push('مقاله‌ی پی‌وال‌دار را نمی‌دهم؛ فقط چکیده + لینک رسمی. اگر دانشگاهت دسترسی دارد، با همان وارد شو.');
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleDrug(chatId, userId, name) {
+  const q = (name || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'نام دارو را بنویس؛ مثلاً «/drug metformin».' }); return; }
+  const r = await knowledge.lookupDrug(q);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `دارو پیدا نشد: ${escapeHtml(r.error || '')}\n${UI_TEXT.medicalDisclaimer}` });
+    return;
+  }
+  const lines = [
+    `<b>✚ دارو — ${escapeHtml(r.brand || r.generic || q)}:</b>`,
+    r.generic ? `نام ژنریک: ${escapeHtml(r.generic)}` : '',
+    r.purpose ? `کاربرد: ${escapeHtml(r.purpose)}` : '',
+    r.indications ? `مصرف: ${escapeHtml(r.indications.slice(0, 500))}` : '',
+    r.dosageForms && r.dosageForms.length ? `شکل دارویی: ${escapeHtml(r.dosageForms.join('، '))}` : '',
+    r.warnings ? `هشدار: ${escapeHtml(r.warnings.slice(0, 500))}` : '',
+    r.askDoctor ? `با پزشک مشورت کن اگر: ${escapeHtml(r.askDoctor.slice(0, 300))}` : '',
+    `\nمنبع: openFDA — ${live.tehranNow()}`,
+    UI_TEXT.medicalDisclaimer,
+  ].filter(Boolean);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleMovie(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'نام فیلم یا سریال را بنویس؛ مثلاً «/movie Inception».' }); return; }
+  if (/ترند|trending/i.test(q)) {
+    const r = await knowledge.tmdbTrending();
+    if (!r.ok || !r.results || !r.results.length) {
+      await sendHtml(chatId, { text: `ترند خوانده نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    const lines = ['<b>▣ ترند امروز (TMDB):</b>'];
+    for (const m of r.results.slice(0, 8)) lines.push(`• ${escapeHtml(m.title || '')}${m.year ? ` (${m.year})` : ''}${m.rating != null ? ` — ★ ${m.rating}` : ''}`);
+    lines.push(`\nمنبع: TMDB — ${live.tehranNow()}`);
+    await sendHtml(chatId, { text: lines.join('\n') });
+    return;
+  }
+  const r = await knowledge.tmdbSearchMovie(q);
+  if (!r.ok || !r.results || !r.results.length) {
+    await sendHtml(chatId, { text: `چیزی پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>▣ سینما — ${escapeHtml(q)}:</b>`];
+  for (const m of r.results.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(m.title || '')}</b>${m.year ? ` (${m.year})` : ''}${m.rating != null ? ` — ★ ${m.rating} (${m.votes} رای)` : ''}${m.overview ? `\n  ${escapeHtml(m.overview.slice(0, 300))}` : ''}`);
+  }
+  lines.push(`\nمنبع: TMDB — ${live.tehranNow()}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleScores(chatId, userId, league) {
+  const r = await knowledge.liveScores(undefined, { league: league || 'eng.1' });
+  const failedNote = (r.failed && r.failed.length) ? `\nمنبع‌های ناموفق: ${escapeHtml(r.failed.join('؛ '))}` : '';
+  if (!r.ok || !r.matches || !r.matches.length) {
+    await sendHtml(chatId, { text: `نتیجه‌ی زنده‌ای نیست: ${escapeHtml(r.error || '')}${failedNote}` });
+    return;
+  }
+  const lines = ['<b>⚽ نتیجه‌ی زنده:</b>'];
+  for (const m of r.matches.slice(0, 10)) {
+    lines.push(`• ${escapeHtml(m.home || '')} ${m.homeScore != null ? m.homeScore : '-'} : ${m.awayScore != null ? m.awayScore : '-'} ${escapeHtml(m.away || '')}${m.status ? ` (${escapeHtml(m.status)})` : ''}`);
+  }
+  lines.push(`\nمنبع: ${escapeHtml(r.source)} — ${live.tehranNow()}${failedNote}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleRadio(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'نام ایستگاه یا کشور را بنویس؛ مثلاً «/radio BBC» یا «/radio ایران».' }); return; }
+  const r = await knowledge.searchStations(q);
+  if (!r.ok || !r.stations || !r.stations.length) {
+    await sendHtml(chatId, { text: `ایستگاهی پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>♪ رادیو — ${escapeHtml(q)}:</b>`];
+  for (const s of r.stations.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(s.name || '')}</b>${s.country ? ` — ${escapeHtml(s.country)}` : ''}${s.bitrate ? ` — ${s.bitrate} kbps ${escapeHtml(s.codec || '')}` : ''}\n  ${escapeHtml(s.url || '')}`);
+  }
+  lines.push(`\nمنبع: radio-browser — ${live.tehranNow()}`);
+  lines.push('پخش زنده فقط از لینک رسمی ایستگاه است؛ اگر لینک پخش عمومی ندارد، برنامه‌اش را می‌گویم.');
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleMusic(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'نام آهنگ، خواننده یا آلبوم را بنویس؛ مثلاً «/music Yellow Coldplay».' }); return; }
+  if (/فایل کامل|دانلود.*آهنگ|آهنگ.*کامل/i.test(q)) {
+    await sendHtml(chatId, { text: knowledge.FULL_FILE_REFUSAL });
+    return;
+  }
+  const r = await knowledge.itunesSearch(q, 'song');
+  if (!r.ok || !r.items || !r.items.length) {
+    await sendHtml(chatId, { text: `چیزی پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>♫ موسیقی — ${escapeHtml(q)}:</b>`];
+  for (const it of r.items.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(it.track || '')}</b> — ${escapeHtml(it.artist || '')}${it.album ? ` (${escapeHtml(it.album)})` : ''}${it.release ? ` — ${it.release}` : ''}${it.preview_url ? `\n  پیش‌نمایش ۳۰ ثانیه‌ای: ${escapeHtml(it.preview_url)}` : ''}${it.track_url ? `\n  لینک رسمی: ${escapeHtml(it.track_url)}` : ''}`);
+  }
+  lines.push(`\nمنبع: iTunes — ${live.tehranNow()}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+// --- Reminders / notes / watchers (schedule.js) --------------------------
+// In-process only: the codespace has no cron and it SLEEPS, so a reminder
+// or watcher alert fires ONLY while the bot is awake. Every reply that
+// creates one says so plainly.
+const scheduler = new schedule.Scheduler(async (ev) => {
+  try {
+    await sendHtml(ev.chatId, { text: `⏰ یادآوری: ${escapeHtml(ev.text)}\n(ربات فقط وقتی بیدار است یادآوری می‌فرستد.)` });
+  } catch { /* chat gone — drop it */ }
+});
+
+// --- Browser sessions (in-chat visible browser) ----------------------------
+// Telegram cannot embed a truly interactive live browser — the
+// screenshot + step-control loop is the real in-chat equivalent.
+
+const browserSessions = new Map(); // userId -> { session, chatId, photoMessageId, url }
+const awaitingBrowserUrl = new Set(); // userIds waiting to send a URL
+
+function browserStatusCaption(s) {
+  return `▣ مرورگر — ${s.url || ''}\n${s.lastAction || ''}\n«ادامه بده» را بزن یا دستور بده (مثلاً «کلیک کن»، «پر کن»، «برو به ...»).`;
+}
+
+async function sendBrowserShot(chatId, userId, snap) {
+  const st = browserSessions.get(userId);
+  if (!st) return;
+  const caption = browserStatusCaption({ url: snap.url, lastAction: snap.action || '' });
+  const keyboard = { inline_keyboard: [[btn(UI_TEXT.buttons.continueBtn, 'browser:continue'), btn(UI_TEXT.buttons.stop, 'browser:stop')]] };
+  if (!snap.screenshot) {
+    await sendHtml(chatId, { text: escapeHtml(caption), reply_markup: keyboard });
+    return;
+  }
+  const tmp = path.join(os.tmpdir(), `mini-hermes-browser-${userId}-${Date.now()}.png`);
+  fs.writeFileSync(tmp, snap.screenshot);
+  try {
+    const sent = await sendTelegramFile('sendPhoto', chatId, tmp, 'browser.png', caption);
+    // sendTelegramFile does not take reply_markup; attach controls by
+    // editing the caption with the keyboard (caption edit keeps photo).
+    if (sent && sent.message_id) {
+      st.photoMessageId = sent.message_id;
+      try {
+        await tg('editMessageCaption', { chat_id: chatId, message_id: sent.message_id, caption, reply_markup: keyboard });
+      } catch { /* caption edit failed — photo still shows the status */ }
+    }
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+  }
+}
+
+async function startBrowserSession(chatId, userId, argText) {
+  const url = (argText || '').trim().match(/https?:\/\/\S+/)?.[0]
+    || ((argText || '').trim() ? `https://${(argText || '').trim().split(/\s+/)[0]}` : '');
+  if (!url) {
+    awaitingBrowserUrl.add(userId);
+    await sendHtml(chatId, { text: UI_TEXT.browserAskUrl });
+    return;
+  }
+  const avail = browse.isBrowserAvailable();
+  if (!avail.available) {
+    await sendHtml(chatId, { text: UI_TEXT.browserNotInstalled });
+    return;
+  }
+  const old = browserSessions.get(userId);
+  if (old) { try { await old.session.close(); } catch { /* ignore */ } }
+  const session = browse.createBrowserSession(userId, chatId);
+  browserSessions.set(userId, { session, chatId, photoMessageId: null, url });
+  const opened = await session.open(url);
+  if (!opened.ok && opened.blocked) {
+    await sendBrowserShot(chatId, userId, { url: opened.url, action: 'چالش امنیتی', screenshot: opened.screenshot });
+    await sendHtml(chatId, { text: UI_TEXT.challengeHandoff });
+    return;
+  }
+  if (!opened.ok) {
+    browserSessions.delete(userId);
+    await sendHtml(chatId, { text: `صفحه باز نشد: ${escapeHtml(opened.error || '')}` });
+    return;
+  }
+  await sendBrowserShot(chatId, userId, opened);
+}
+
+async function browserStep(chatId, userId, instruction) {
+  const st = browserSessions.get(userId);
+  if (!st) return false;
+  const prevUrl = st.session.url;
+  const res = await st.session.act(instruction);
+  if (!res.ok && res.blocked) {
+    await sendBrowserShot(chatId, userId, { url: res.url, action: 'چالش امنیتی', screenshot: res.screenshot });
+    await sendHtml(chatId, { text: UI_TEXT.challengeHandoff });
+    return true;
+  }
+  if (!res.ok) {
+    await sendHtml(chatId, { text: `مرورگر: ${escapeHtml(res.error || '')}` });
+    return true;
+  }
+  // Page genuinely changed -> fresh photo (delete the old one first);
+  // same page -> edit the caption only.
+  if (res.url && res.url !== prevUrl && st.photoMessageId) {
+    try { await tg('deleteMessage', { chat_id: chatId, message_id: st.photoMessageId }); } catch { /* ignore */ }
+    st.photoMessageId = null;
+  }
+  await sendBrowserShot(chatId, userId, res);
+  return true;
+}
+
+async function stopBrowserSession(chatId, userId) {
+  const st = browserSessions.get(userId);
+  if (!st) return false;
+  try { await st.session.close(); } catch { /* ignore */ }
+  browserSessions.delete(userId);
+  if (st.photoMessageId) {
+    try {
+      await tg('editMessageCaption', { chat_id: chatId, message_id: st.photoMessageId, caption: '▣ مرورگر — متوقف شد.' });
+    } catch { /* ignore */ }
+  } else {
+    await sendHtml(chatId, { text: 'مرورگر متوقف شد.' });
+  }
+  return true;
+}
+
+// --- Login flows -----------------------------------------------------------
+// Credentials are used AT THE TIME and never stored: never in the
+// session file, never in the memory file, never echoed in chat, never
+// logged. The credential messages are deleted from the chat (best
+// effort) right after use. The login-step check in handleTrigger runs
+// BEFORE any history/memory write, so credentials never enter context.
+
+const awaitingLogin = new Map(); // userId -> { step, url, username, session, chatId }
+
+async function startLoginFlow(chatId, userId, argText) {
+  if (browse.isAbuseRequest(argText || '')) {
+    await sendHtml(chatId, { text: UI_TEXT.abuseRefusal });
+    return;
+  }
+  const url = (argText || '').trim().match(/https?:\/\/\S+/)?.[0] || '';
+  if (!url) {
+    awaitingLogin.set(userId, { step: 'url', url: '', username: '', session: null, chatId });
+    await sendHtml(chatId, { text: UI_TEXT.loginAskUrl });
+    return;
+  }
+  await beginLogin(chatId, userId, url);
+}
+
+async function beginLogin(chatId, userId, url) {
+  const avail = browse.isBrowserAvailable();
+  if (!avail.available) {
+    await sendHtml(chatId, { text: UI_TEXT.browserNotInstalled });
+    return;
+  }
+  const session = browse.createBrowserSession(userId, chatId);
+  const restored = await session.restoreSession(url);
+  if (restored) {
+    const opened = await session.open(url);
+    if (opened.ok) {
+      await sendHtml(chatId, { text: `نشست ذخیره‌شده برای ${escapeHtml(browse.siteKey(url))} بازیابی شد؛ وارد هستی.` });
+      try { await session.close(); } catch { /* ignore */ }
+      return;
+    }
+  }
+  awaitingLogin.set(userId, { step: 'user', url, username: '', session, chatId });
+  await sendHtml(chatId, { text: UI_TEXT.loginAskUser });
+}
+
+async function handleLoginStep(msg, cleanText) {
+  const userId = msg.from?.id || 0;
+  const chatId = msg.chat.id;
+  const st = awaitingLogin.get(userId);
+  if (!st) return false;
+  // Delete the credential message from the chat (best effort) so the
+  // password/username does not stay in history. Never log the value.
+  const msgId = msg.message_id;
+  if (st.step === 'url') {
+    const url = cleanText.match(/https?:\/\/\S+/)?.[0] || '';
+    if (!url) {
+      await sendHtml(chatId, { text: 'آدرس درست نیست؛ آدرس کامل را بفرست (با https://).' });
+      return true;
+    }
+    awaitingLogin.delete(userId);
+    await beginLogin(chatId, userId, url);
+    return true;
+  }
+  if (st.step === 'user') {
+    st.username = cleanText.slice(0, 200);
+    st.step = 'pass';
+    try { await tg('deleteMessage', { chat_id: chatId, message_id: msgId }); } catch { /* ignore */ }
+    await sendHtml(chatId, { text: UI_TEXT.loginAskPass });
+    return true;
+  }
+  if (st.step === 'pass') {
+    const password = cleanText;
+    const username = st.username;
+    const url = st.url;
+    const session = st.session;
+    awaitingLogin.delete(userId);
+    try { await tg('deleteMessage', { chat_id: chatId, message_id: msgId }); } catch { /* ignore */ }
+    const res = await browse.loginWith(session, url, username, password);
+    if (res.ok) {
+      await sendHtml(chatId, { text: `ورود انجام شد؛ نشست ${escapeHtml(browse.siteKey(url))} ذخیره شد.` });
+      if (res.screenshot) {
+        const tmp = path.join(os.tmpdir(), `mini-hermes-login-${userId}-${Date.now()}.png`);
+        fs.writeFileSync(tmp, res.screenshot);
+        try { await sendTelegramFile('sendPhoto', chatId, tmp, 'login.png', 'صفحه بعد از ورود'); } catch { /* ignore */ }
+        finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+      }
+      try { await session.close(); } catch { /* ignore */ }
+      return true;
+    }
+    if (res.need === 'code') {
+      st.step = 'code';
+      st.session = session;
+      awaitingLogin.set(userId, st);
+      if (res.screenshot) {
+        const tmp = path.join(os.tmpdir(), `mini-hermes-login-${userId}-${Date.now()}.png`);
+        fs.writeFileSync(tmp, res.screenshot);
+        try { await sendTelegramFile('sendPhoto', chatId, tmp, 'challenge.png', 'چالش ورود'); } catch { /* ignore */ }
+        finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+      }
+      await sendHtml(chatId, { text: `${escapeHtml(res.error || '')}\n${UI_TEXT.loginAskCode}` });
+      return true;
+    }
+    if (res.need === 'captcha' || res.need === 'challenge') {
+      if (res.screenshot) {
+        const tmp = path.join(os.tmpdir(), `mini-hermes-login-${userId}-${Date.now()}.png`);
+        fs.writeFileSync(tmp, res.screenshot);
+        try { await sendTelegramFile('sendPhoto', chatId, tmp, 'challenge.png', 'چالش امنیتی'); } catch { /* ignore */ }
+        finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+      }
+      await sendHtml(chatId, { text: UI_TEXT.challengeHandoff });
+      try { await session.close(); } catch { /* ignore */ }
+      return true;
+    }
+    await sendHtml(chatId, { text: `ورود نشد: ${escapeHtml(res.error || '')}` });
+    try { await session.close(); } catch { /* ignore */ }
+    return true;
+  }
+  if (st.step === 'code') {
+    const code = cleanText.trim();
+    const session = st.session;
+    awaitingLogin.delete(userId);
+    try { await tg('deleteMessage', { chat_id: chatId, message_id: msgId }); } catch { /* ignore */ }
+    const res = await session.act(`پر کن کد ${code}`);
+    if (res.ok) {
+      await session.persistSession();
+      await sendHtml(chatId, { text: 'کد قبول شد؛ ورود انجام شد و نشست ذخیره شد.' });
+    } else {
+      await sendHtml(chatId, { text: `کد قبول نشد: ${escapeHtml(res.error || '')}` });
+    }
+    try { await session.close(); } catch { /* ignore */ }
+    return true;
+  }
+  return false;
+}
+
+// --- Group streaming -------------------------------------------------------
+
+const streamControllers = new Map(); // chatId -> StreamController
+
+function userbotLoggedIn() {
+  try {
+    if (process.env.USERBOT_SESSION) return true;
+    return fs.existsSync(path.join(__dirname, 'userbot', 'session.session'));
+  } catch { return false; }
+}
+
+function streamControllerFor(chatId) {
+  if (!streamControllers.has(chatId)) {
+    streamControllers.set(chatId, new streamMod.StreamController({
+      loggedIn: process.env.STREAM_MOCK === '1' ? true : userbotLoggedIn(),
+      videoCapable: process.env.STREAM_VIDEO_CAPABLE === '1',
+    }));
+  }
+  return streamControllers.get(chatId);
+}
+
+function streamStatusText(ctrl) {
+  const s = ctrl.state;
+  const cur = ctrl.current;
+  const lines = [`<b>► پخش گروهی:</b> ${s === 'playing' ? 'در حال پخش' : s === 'paused' ? 'متوقف موقت' : 'فعال نیست'}`];
+  if (cur) lines.push(`فایل: <code>${escapeHtml(cur.title || cur.file)}</code>`);
+  if (ctrl.queue.length) lines.push(`صف: ${ctrl.queue.length} مورد`);
+  if (!ctrl.loggedIn) lines.push(UI_TEXT.userbotNotLoggedIn);
+  return lines.join('\n');
+}
+
+async function handleStreamCommand(chatId, userId, args, msg) {
+  const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
+  if (!isGroup) {
+    await sendHtml(chatId, { text: 'پخش گروهی فقط در گروه معنا دارد؛ در گروه بنویس /stream.' });
+    return;
+  }
+  const ctrl = streamControllerFor(chatId);
+  const file = lastFile.get(userId);
+  const target = (args || '').trim() || (file ? file.path : '');
+  if (!target) {
+    await sendHtml(chatId, { text: UI_TEXT.streamAskFile });
+    return;
+  }
+  const r = await ctrl.start(chatId, target, file ? file.name : undefined);
+  if (!r.ok) {
+    if (r.fallback === 'file' && file) {
+      await sendHtml(chatId, { text: UI_TEXT.streamFallbackFile });
+      await sendTelegramFile(file.kind === 'video' ? 'sendVideo' : file.kind === 'audio' ? 'sendAudio' : 'sendDocument', chatId, file.path, file.name);
+      return;
+    }
+    await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+}
+
+// --- Documents / games / dev ------------------------------------------------
+
+async function handleDocCommand(chatId, userId, args) {
+  const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+  const kind = (parts[0] || '').toLowerCase();
+  if (!['docx', 'xlsx', 'pptx', 'pdf'].includes(kind)) {
+    await sendHtml(chatId, { text: 'قالب را بگو: docx ، xlsx ، pptx یا pdf — مثلاً «/doc docx گزارش».' });
+    return;
+  }
+  const title = parts.slice(1).join(' ') || 'سند';
+  const outPath = path.join(os.tmpdir(), `mini-hermes-doc-${Date.now()}.${kind}`);
+  const r = await docs.createDoc(kind, outPath, title, []);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `سند ساخته نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendDocument', chatId, outPath, `${title}.${kind}`,
+    `سند ساخته شد: ${kind} — ${r.paragraphs || r.rows || r.slides || r.pages || ''} مورد — ${r.verified ? r.verified.bytes : ''} بایت`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+async function handleGameCommand(chatId, userId, args) {
+  const genre = ((args || '').trim().split(/\s+/)[0] || 'runner').toLowerCase();
+  const title = `بازی ${genre}`;
+  const outPath = path.join(os.tmpdir(), `mini-hermes-game-${Date.now()}.html`);
+  fs.writeFileSync(outPath, games.buildGame(genre, title), 'utf8');
+  const v = await games.verifyGame(outPath, { mock: process.env.GAME_SMOKE_MOCK === '1' });
+  if (!v.ok) {
+    await sendHtml(chatId, { text: `بازی ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendDocument', chatId, outPath, `${title}.html`,
+    `بازی ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. (${genre})`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+async function handleSiteCommand(chatId, userId, args) {
+  // Multi-file site: «/site چندفایلی <نام>» — index.html + style.css +
+  // app.js as real files, each verified on disk, app.js syntax-checked.
+  if (/چندفایلی|چند فایل|multi/i.test(args || '')) {
+    const title = (args || '').trim().replace(/چندفایلی|چند فایل|multi/gi, '').trim() || 'سایت من';
+    const dir = path.join(os.tmpdir(), `mini-hermes-site-${Date.now()}`);
+    const r = dev.buildMultiFileSite(title, dir);
+    const missing = r.files.filter((f) => !fs.existsSync(path.join(dir, f)));
+    if (missing.length) {
+      await sendHtml(chatId, { text: `سایت چندفایلی ساخته نشد؛ این فایل‌ها نیست: ${escapeHtml(missing.join('، '))}` });
+      return;
+    }
+    const jsCheck = await new Promise((resolve) => {
+      execFile('node', ['--check', path.join(dir, 'app.js')], { timeout: 15000 }, (err) => resolve(!err));
+    });
+    if (!jsCheck) {
+      await sendHtml(chatId, { text: 'سایت چندفایلی ساخته شد ولی app.js خطای سینتکس دارد.' });
+      return;
+    }
+    for (const f of r.files) {
+      const v = await work.verifyFile(path.join(dir, f));
+      await sendTelegramFile('sendDocument', chatId, path.join(dir, f), f,
+        f === r.files[r.files.length - 1]
+          ? `سایت چندفایلی ساخته شد و تایید شد: ${r.files.join('، ')} — app.js سینتکس درست دارد. دیپلوی فقط با تایید صریح تو.`
+          : `${f} — ${v.bytes} بایت، ${v.lines} خط.`);
+    }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    return;
+  }
+  const kind = ((args || '').trim().split(/\s+/)[0] || 'landing').toLowerCase();
+  const title = (args || '').trim().split(/\s+/).slice(1).join(' ') || 'سایت من';
+  const outPath = path.join(os.tmpdir(), `mini-hermes-site-${Date.now()}.html`);
+  fs.writeFileSync(outPath, dev.buildSite(title, kind), 'utf8');
+  const v = await dev.verifySite(outPath, { mock: process.env.GAME_SMOKE_MOCK === '1' });
+  if (!v.ok) {
+    await sendHtml(chatId, { text: `سایت ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendDocument', chatId, outPath, 'index.html',
+    'سایت ساخته شد و تایید شد: سینتکس درست، صفحه بدون خطای کنسول بالا آمد. دیپلوی فقط با تایید صریح تو.');
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+async function handleBotCommand(chatId, userId, args) {
+  const name = ((args || '').trim().split(/\s+/)[0] || 'my-bot').toLowerCase();
+  const outPath = path.join(os.tmpdir(), `mini-hermes-bot-${Date.now()}.js`);
+  fs.writeFileSync(outPath, dev.buildBotScaffold(name), 'utf8');
+  const v = await dev.verifyBotScaffold(outPath);
+  if (!v.ok) {
+    await sendHtml(chatId, { text: `بات ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendDocument', chatId, outPath, `${name}.js`,
+    `بات تلگرام ساخته شد و تایید شد: سینتکس درست، حلقه‌ی پولینگ و دستور /start و دکمه‌ها سر جاشان است. راه‌اندازی: ۱) در @BotFather با /newbot بات بساز و توکن بگیر ۲) TELEGRAM_BOT_TOKEN=توکن ۳) node ${name}.js`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+// Userbot status + onboarding. The bot cannot log in AS the user from
+// chat (that needs api_id/api_hash + a phone code the owner enters);
+// the owner creates the session in the codespace. This command reports
+// what is real: session file present or not, and what is installed.
+async function handleUserbotCommand(chatId, userId, args) {
+  const loggedIn = userbotLoggedIn();
+  let env = null;
+  try {
+    const out = await new Promise((resolve) => {
+      execFile('python3', [path.join(__dirname, 'userbot', 'stream.py'), '--check'], { timeout: 30000 }, (err, stdout) => resolve(err ? '' : stdout));
+    });
+    env = out ? JSON.parse(out).env : null;
+  } catch { /* ignore — report without env */ }
+  const lines = ['<b>⚿ یوزربات:</b>'];
+  lines.push(loggedIn ? 'وضعیت: وارد شده (فایل نشست هست).' : 'وضعیت: وارد نشده — پخش گروهی ممکن نیست.');
+  if (env) {
+    lines.push(`Telethon: ${env.telethon ? 'نصب است' : 'نصب نیست'} — py-tgcalls: ${env.pytgcalls ? 'نصب است' : 'نصب نیست'} — ffmpeg: ${env.ffmpeg ? 'هست' : 'نیست'}`);
+  } else {
+    lines.push('بررسی محیط انجام نشد (stream.py جواب نداد).');
+  }
+  if (!loggedIn) {
+    lines.push('برای ورود: در کداسپیس با Telethon وارد شو (USERBOT_API_ID و USERBOT_API_HASH و کد پیامکی) تا فایل userbot/session.session ساخته شود؛ بعد /stream کار می‌کند. ورود کامل از داخل چت هنوز ساخته نشده.');
+  }
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+// Read a page's rendered text (one-shot, no session). The /browse
+// session shows screenshot + status only; this is the text route.
+async function handleReadPageCommand(chatId, userId, args) {
+  const url = ((args || '').trim().match(/https?:\/\/\S+/) || [])[0] || '';
+  if (!url) {
+    await sendHtml(chatId, { text: 'آدرس صفحه را بفرست؛ مثلاً «/readpage https://example.com» یا «متن صفحه https://example.com».' });
+    return;
+  }
+  const r = await browse.openPage(url);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: r.blocked ? UI_TEXT.challengeHandoff : `صفحه باز نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const text = (r.text || '').slice(0, 3000);
+  await sendHtml(chatId, { text: `<b>▣ ${escapeHtml(r.title || url)}</b>\n${escapeHtml(r.url || url)}\n\n${escapeHtml(text)}${(r.text || '').length > 3000 ? '\n…(ادامه دارد)' : ''}\n\nمنبع: ${escapeHtml(r.url || url)} — ${live.tehranNow()}` });
+}
+
+// Config builders: devcontainer / env template / GitHub workflow.
+// Real files, verified on disk before sending.
+async function handleConfigCommand(chatId, userId, args) {
+  const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+  const kind = (parts[0] || '').toLowerCase();
+  const name = parts.slice(1).join(' ') || 'app';
+  let content = '';
+  let fileName = '';
+  if (kind === 'devcontainer' || kind === 'دیوکانتنر') { content = dev.buildDevcontainer(name); fileName = 'devcontainer.json'; }
+  else if (kind === 'env' || kind === 'ای‌ان‌وی') { content = dev.buildEnvTemplate(); fileName = '.env.example'; }
+  else if (kind === 'workflow' || kind === 'ورک‌فلو') { content = dev.buildGithubWorkflow(name); fileName = 'ci.yml'; }
+  else {
+    await sendHtml(chatId, { text: 'پیکربندی را این‌طور بگو: «/config devcontainer <نام>» یا «/config env» یا «/config workflow <نام>».' });
+    return;
+  }
+  const outPath = path.join(os.tmpdir(), `mini-hermes-config-${Date.now()}-${fileName}`);
+  fs.writeFileSync(outPath, content, 'utf8');
+  const v = await work.verifyFile(outPath);
+  await sendTelegramFile('sendDocument', chatId, outPath, fileName, `پیکربندی ساخته شد: ${fileName} — ${v.bytes} بایت، ${v.lines} خط.`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+// arXiv preprints + PubMed medical papers — the two research sources
+// that were implemented but never reachable from the bot.
+async function handleArxivCommand(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'موضوع پیش‌چاپ را بنویس؛ مثلاً «/arxiv یادگیری ماشین».' }); return; }
+  const r = await knowledge.searchArxiv(q);
+  if (!r.ok || !r.papers || !r.papers.length) {
+    await sendHtml(chatId, { text: `در arXiv چیزی پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>✦ پیش‌چاپ — ${escapeHtml(q)} (arXiv):</b>`];
+  for (const p of r.papers.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(p.title || '')}</b>\n  ${escapeHtml((p.authors || []).join('، '))}${p.year ? ` — ${p.year}` : ''}${p.url ? `\n  ${escapeHtml(p.url)}` : ''}`);
+  }
+  lines.push(`\nمنبع: arXiv — ${live.tehranNow()}`);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handlePubMedCommand(chatId, userId, query) {
+  const q = (query || '').trim();
+  if (!q) { await sendHtml(chatId, { text: 'موضوع مقاله‌ی پزشکی را بنویس؛ مثلاً «/pubmed diabetes».' }); return; }
+  const r = await knowledge.searchPubMed(q);
+  if (!r.ok || !r.papers || !r.papers.length) {
+    await sendHtml(chatId, { text: `در PubMed چیزی پیدا نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const lines = [`<b>✦ مقاله‌ی پزشکی — ${escapeHtml(q)} (PubMed):</b>`];
+  for (const p of r.papers.slice(0, 5)) {
+    lines.push(`• <b>${escapeHtml(p.title || '')}</b>\n  ${escapeHtml((p.authors || []).join('، '))}${p.year ? ` — ${p.year}` : ''}${p.venue ? ` — ${escapeHtml(p.venue)}` : ''}${p.url ? `\n  ${escapeHtml(p.url)}` : ''}`);
+  }
+  lines.push(`\nمنبع: PubMed — ${live.tehranNow()}`);
+  lines.push(UI_TEXT.medicalDisclaimer);
+  await sendHtml(chatId, { text: lines.join('\n') });
+}
+
+async function handleDownloadCommand(chatId, userId, args) {
+  const url = ((args || '').trim().match(/https?:\/\/\S+/) || [])[0] || '';
+  if (!url) {
+    await sendHtml(chatId, { text: 'آدرس ویدیو یا صدا را بفرست؛ مثلاً «/download https://...». فقط منبع قانونی — فایل دارای کپی‌رایت از منبع غیرقانونی نمی‌گیرم.' });
+    return;
+  }
+  const audioOnly = /صدا|صوتی|\.mp3\b/i.test(args || '');
+  const outDir = path.join(os.tmpdir(), `mini-hermes-dl-${Date.now()}`);
+  const r = await media.downloadMedia(url, outDir, { audioOnly });
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `دانلود نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  const file = r.out;
+  const name = path.basename(file);
+  const ext = name.split('.').pop().toLowerCase();
+  const method = ['mp4', 'mkv', 'webm', 'mov'].includes(ext) ? 'sendVideo'
+    : ['mp3', 'm4a', 'ogg', 'wav', 'flac'].includes(ext) ? 'sendAudio' : 'sendDocument';
+  const dur = r.info && r.info.duration_sec ? ` — ${Math.round(r.info.duration_sec)} ثانیه` : '';
+  const size = r.info && r.info.size_bytes ? `${r.info.size_bytes} بایت` : 'حجم نامشخص';
+  await sendTelegramFile(method, chatId, file, name, `دانلود شد: ${name} — ${size}${dur}`);
+  try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+async function handleImageCommand(chatId, userId, args) {
+  const prompt = (args || '').trim();
+  if (!prompt) {
+    await sendHtml(chatId, { text: 'موضوع عکس را بگو؛ مثلاً «/image گربه‌ای روی بام تهران».' });
+    return;
+  }
+  const outPath = path.join(os.tmpdir(), `mini-hermes-img-${Date.now()}.jpg`);
+  const r = await media.generateImage(prompt, outPath);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `ساخت عکس نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendPhoto', chatId, outPath, 'image.jpg',
+    `عکس ساخته شد: «${prompt}» — ${r.verified.bytes} بایت (Pollinations، بدون کلید).`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+async function handleRemindCommand(chatId, userId, args) {
+  const m = (args || '').trim().match(/^([\d۰-۹]+)\s+([\s\S]+)$/);
+  if (!m) {
+    await sendHtml(chatId, { text: 'یادآوری را این‌طور بگو: «/remind ۳۰ تماس با سارا» — عدد یعنی دقیقه (۱ تا ۱۰۰۸۰).' });
+    return;
+  }
+  const minutes = Number(faDigitsToEn(m[1]));
+  const r = scheduler.addReminder(userId, chatId, m[2].trim(), minutes);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `یادآوری ثبت نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: `یادآوری ثبت شد: «${escapeHtml(m[2].trim())}» — ${minutes} دقیقه‌ی دیگر. شناسه: ${r.id}\nربات فقط وقتی بیدار است یادآوری می‌فرستد؛ اگر کداسپیس خواب باشد، یادآوری نمی‌رسد.` });
+}
+
+async function handleRemindersCommand(chatId, userId) {
+  const list = scheduler.listReminders(userId);
+  if (!list.length) {
+    await sendHtml(chatId, { text: 'یادآوری فعالی نیست. با «/remind ۳۰ متن» یکی بساز.' });
+    return;
+  }
+  const lines = list.map((r) => `• ${escapeHtml(r.text)} — ${Math.max(1, Math.round((r.at - Date.now()) / 60000))} دقیقه‌ی دیگر (شناسه: ${r.id})`);
+  await sendHtml(chatId, { text: `یادآوری‌های فعال:\n${lines.join('\n')}\nلغو: /cancelremind <شناسه>` });
+}
+
+async function handleCancelRemindCommand(chatId, userId, args) {
+  const id = (args || '').trim().split(/\s+/)[0] || '';
+  const r = scheduler.cancelReminder(userId, id);
+  await sendHtml(chatId, { text: r.ok ? `یادآوری «${escapeHtml(r.removed.text)}» لغو شد.` : `لغو نشد: ${escapeHtml(r.error || '')}` });
+}
+
+async function handleNoteCommand(chatId, userId, args) {
+  const text = (args || '').trim();
+  if (!text) {
+    await sendHtml(chatId, { text: 'متن یادداشت را بگو؛ مثلاً «/note خرید: شیر و نان».' });
+    return;
+  }
+  scheduler.addNote(userId, text);
+  await sendHtml(chatId, { text: `یادداشت ذخیره شد: «${escapeHtml(text)}».` });
+}
+
+async function handleNotesCommand(chatId, userId) {
+  const list = scheduler.listNotes(userId);
+  if (!list.length) {
+    await sendHtml(chatId, { text: 'یادداشتی نیست.' });
+    return;
+  }
+  const lines = list.slice(-20).map((n) => `• ${escapeHtml(n.text)} — ${escapeHtml(n.at || '')}`);
+  await sendHtml(chatId, { text: `یادداشت‌ها:\n${lines.join('\n')}` });
+}
+
+async function handleWatchCommand(chatId, userId, args) {
+  const url = ((args || '').trim().match(/https?:\/\/\S+/) || [])[0] || '';
+  if (!url) {
+    await sendHtml(chatId, { text: 'آدرس صفحه را بفرست؛ مثلاً «/watch https://example.com». هر ۳۰ دقیقه چک می‌کنم و فقط وقتی صفحه عوض شد خبر می‌دهم.' });
+    return;
+  }
+  const kind = /قیمت|price/i.test(args || '') ? 'price' : 'page';
+  const r = scheduler.addWatcher(userId, chatId, kind, url, url);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `دیده‌بان ثبت نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: kind === 'price'
+    ? `دیده‌بان قیمت ثبت شد: ${escapeHtml(url)} (شناسه: ${r.id}) — هر ۳۰ دقیقه عدد صفحه را چک می‌کنم و فقط وقتی قیمت عوض شد خبر می‌دهم. دیده‌بان فقط وقتی ربات بیدار است کار می‌کند.`
+    : `دیده‌بان ثبت شد: ${escapeHtml(url)} (شناسه: ${r.id}) — هر ۳۰ دقیقه چک می‌شود و فقط روی تغییر واقعی خبر می‌دهم. دیده‌بان فقط وقتی ربات بیدار است کار می‌کند.` });
+}
+
+async function handleWatchersCommand(chatId, userId) {
+  const list = scheduler.listWatchers(userId);
+  if (!list.length) {
+    await sendHtml(chatId, { text: 'دیده‌بانی نیست. با «/watch <آدرس>» یکی بساز.' });
+    return;
+  }
+  const lines = list.map((w) => `• ${escapeHtml(w.label)} (${w.kind}) — شناسه: ${w.id}`);
+  await sendHtml(chatId, { text: `دیده‌بان‌ها:\n${lines.join('\n')}\nحذف: /unwatch <شناسه>` });
+}
+
+async function handleUnwatchCommand(chatId, userId, args) {
+  const id = (args || '').trim().split(/\s+/)[0] || '';
+  const r = scheduler.removeWatcher(userId, id);
+  await sendHtml(chatId, { text: r.ok ? 'دیده‌بان حذف شد.' : `حذف نشد: ${escapeHtml(r.error || '')}` });
+}
+
+async function handleWatchlistCommand(chatId, userId, args) {
+  const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] || 'list').toLowerCase();
+  if (sub === 'list' || !parts.length) {
+    const list = watchlistMod.list(userId);
+    if (!list.length) {
+      await sendHtml(chatId, { text: 'فهرست تماشا خالی است. با «/watchlist add نام فیلم» اضافه کن.' });
+      return;
+    }
+    const lines = list.map((w) => `• ${escapeHtml(w.title)}${w.year ? ` (${w.year})` : ''}${w.watched ? ' — دیده شده' : ''}`);
+    await sendHtml(chatId, { text: `فهرست تماشا:\n${lines.join('\n')}` });
+    return;
+  }
+  if (sub === 'add') {
+    const title = parts.slice(1).join(' ');
+    if (!title) {
+      await sendHtml(chatId, { text: 'نام فیلم یا سریال را بگو؛ مثلاً «/watchlist add Dune».' });
+      return;
+    }
+    // Verify against TMDB first (never invent an id); if TMDB does not
+    // know it, add the user's own title anyway and say so plainly.
+    const found = await knowledge.tmdbSearchMovie(title);
+    const top = found.ok && found.results[0] ? found.results[0] : null;
+    const r = watchlistMod.add(userId, { title: top ? top.title : title, tmdbId: top ? top.id : null, year: top ? top.year : null, kind: 'movie' });
+    if (!r.ok) {
+      await sendHtml(chatId, { text: `اضافه نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    await sendHtml(chatId, { text: top
+      ? `«${escapeHtml(top.title)}»${top.year ? ` (${top.year})` : ''} به فهرست تماشا اضافه شد (TMDB).`
+      : `«${escapeHtml(title)}» به فهرست تماشا اضافه شد — در TMDB پیدا نشد، بدون شناسه ثبت شد.` });
+    return;
+  }
+  if (sub === 'done') {
+    const title = parts.slice(1).join(' ');
+    const r = watchlistMod.markWatched(userId, title, true);
+    await sendHtml(chatId, { text: r.ok ? `«${escapeHtml(title)}» دیده شده علامت خورد.` : `نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  if (sub === 'del' || sub === 'remove') {
+    const title = parts.slice(1).join(' ');
+    const r = watchlistMod.remove(userId, title);
+    await sendHtml(chatId, { text: r.ok ? `«${escapeHtml(title)}» از فهرست تماشا حذف شد.` : `نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: 'فهرست تماشا: /watchlist — /watchlist add <نام> — /watchlist done <نام> — /watchlist del <نام>' });
+}
+
+async function handleDateCommand(chatId, userId, args) {
+  const raw = faDigitsToEn((args || '').trim());
+  const m = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (!m) {
+    const now = new Date();
+    const j = dates.gregorianToJalali(now);
+    await sendHtml(chatId, { text: `امروز: ${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} میلادی — ${j.day} ${j.monthName} ${j.year} جلالی.\nتبدیل تاریخ: «/date 2026-12-01» (میلادی به جلالی) یا «/date 1405-09-10» (جلالی به میلادی).` });
+    return;
+  }
+  const y = Number(m[1]); const mo = Number(m[2]); const d = Number(m[3]);
+  if (y > 1500) {
+    const j = dates.gregorianToJalali(new Date(y, mo - 1, d));
+    await sendHtml(chatId, { text: `${y}-${mo}-${d} میلادی = ${j.day} ${j.monthName} ${j.year} جلالی.` });
+  } else {
+    const g = dates.jalaliToGregorian(y, mo, d);
+    await sendHtml(chatId, { text: `${y}-${mo}-${d} جلالی = ${g.year}-${g.month}-${g.day} میلادی (${g.monthName}).` });
+  }
+}
+
+async function handlePlaceCommand(chatId, userId, args) {
+  const q = (args || '').trim();
+  if (!q) {
+    await sendHtml(chatId, { text: 'نام مکان را بگو؛ مثلاً «/place میدان آزادی تهران».' });
+    return;
+  }
+  const r = await live.searchPlaces(q);
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `مکان پیدا نشد: ${escapeHtml(r.error || '')} (منبع: ${r.source || 'Nominatim'})` });
+    return;
+  }
+  const lines = r.places.slice(0, 5).map((p) => `• ${escapeHtml(p.name)}\n  ${p.lat}، ${p.lon}${p.type ? ` — ${escapeHtml(p.type)}` : ''}`);
+  await sendHtml(chatId, { text: `مکان‌ها (${r.source}):\n${lines.join('\n')}` });
+}
+
+async function handleSpeakCommand(chatId, userId, args) {
+  const text = (args || '').trim();
+  if (!text) {
+    await sendHtml(chatId, { text: 'متن را بگو تا بخوانمش؛ مثلاً «/speak سلام دنیا».' });
+    return;
+  }
+  const outPath = path.join(os.tmpdir(), `mini-hermes-speak-${Date.now()}.wav`);
+  const r = await audio.speakText(text, outPath, 'fa');
+  if (!r.ok) {
+    await sendHtml(chatId, { text: `خواندن بلند نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendTelegramFile('sendVoice', chatId, outPath, 'speak.wav',
+    `خوانده شد (${r.verified.bytes} بایت). ${r.note || ''}`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
+async function handleApitapCommand(chatId, userId, args) {
+  const parts = (args || '').trim().split(/\s+/).filter(Boolean);
+  const sub = (parts[0] || '').toLowerCase();
+  if (sub === 'discover') {
+    const url = parts[1] || '';
+    const outDir = path.join(os.tmpdir(), `mini-hermes-apitap-${Date.now()}`);
+    const r = await apitap.discover(url, outDir);
+    if (!r.ok) {
+      await sendHtml(chatId, { text: `ApiTap نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    await sendHtml(chatId, { text: `ApiTap سایت را بررسی کرد و این مهارت‌ها را ساخت:\n${r.skills.map((s) => `• ${escapeHtml(s)}`).join('\n')}\nپوشه: ${escapeHtml(r.outDir)}` });
+    return;
+  }
+  if (sub === 'replay') {
+    const skillPath = parts[1] || '';
+    const r = await apitap.replay(skillPath, null);
+    await sendHtml(chatId, { text: r.ok ? `ApiTap اجرا شد:\n${escapeHtml(r.output || '')}` : `ApiTap نشد: ${escapeHtml(r.error || '')}` });
+    return;
+  }
+  await sendHtml(chatId, { text: 'ApiTap (مهارت ۱۳۱): «/apitap discover <آدرس>» برای بررسی یک سایت و ساخت فایل مهارت، یا «/apitap replay <مسیر فایل مهارت>».' });
+}
+
+async function handleWhoisCommand(chatId, userId, args) {
+  const domain = ((args || '').trim().split(/\s+/)[0] || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain)) {
+    await sendHtml(chatId, { text: 'دامنه را بگو؛ مثلاً «/whois example.com».' });
+    return;
+  }
+  const ok = await new Promise((resolve) => {
+    execFile('whois', [domain], { timeout: 20000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+      if (err && !stdout) { resolve(null); return; }
+      resolve(String(stdout || ''));
+    });
+  });
+  if (ok === null) {
+    await sendHtml(chatId, { text: 'whois نصب نیست یا جواب نداد؛ با setup-media-tools.sh نصبش کن.' });
+    return;
+  }
+  const lines = ok.split('\n').filter((l) => /registrar|creation|expir|status|name server|registrant/i.test(l)).slice(0, 15);
+  await sendHtml(chatId, { text: lines.length ? `دامنه ${escapeHtml(domain)}:\n${escapeHtml(lines.join('\n')).slice(0, 3000)}` : `برای ${escapeHtml(domain)} اطلاعاتی برنگشت.` });
 }
 
 // ---------------------------------------------------------------------------
@@ -1575,18 +3065,22 @@ async function handleCallbackQuery(cb) {
     await editHtml(chatId, msg.message_id, msg.text, { inline_keyboard: [] });
     return;
   }
-  // Run a local command from a next-step button.
+  // Run a local command from a next-step button — EDIT the same
+  // message (v3 edit-in-place), never a new one.
   if (parts[0] === 'cmd') {
-    await handleLocalCommand(fakeMsg(`/${parts[1]}`), parts[1], '');
+    await handleLocalCommand(fakeMsg(`/${parts[1]}`), parts[1], '', { editMessageId: msg.message_id });
     return;
   }
-  // Quick actions on a chat answer: synthetic prompts reusing history.
+  // Quick actions on a chat answer: the new answer EDITS the same
+  // message (v3 edit-in-place), never a new one.
   if (parts[0] === 'quick') {
     const last = lastAiAnswer.get(userId) || '';
     const prompt = parts[1] === 'summarise' ? `خلاصه کن: ${last}`
       : parts[1] === 'translate' ? `این متن را به انگلیسی ترجمه کن: ${last}`
       : `سه ایده‌ی مرتبط با این موضوع بده: ${last}`;
-    await handleTrigger(fakeHit(prompt));
+    const hit = fakeHit(prompt);
+    hit.editMessageId = msg.message_id;
+    await handleTrigger(hit);
     return;
   }
   // Retry / restart the last user text.
@@ -1612,30 +3106,95 @@ async function handleCallbackQuery(cb) {
     if (parts[1] === 'gif') { await makeGifFlow(userId, chatId, f, ''); return; }
     return;
   }
+  // v3 menu: every screen edits the SAME message (panel stack with
+  // Back / Home). New message only when a step genuinely needs one.
   if (parts[0] === 'menu') {
     const key = parts[1];
-    if (key === 'back') {
-      await editHtml(chatId, msg.message_id, UI_TEXT.welcomeCollapsed, welcomeKeyboard(false));
-      return;
-    }
-    if (key === 'help') { await sendHtml(chatId, { text: helpText(), reply_markup: nextStepsKeyboard('help') }); return; }
-    if (key === 'model') { await sendHtml(chatId, { text: modelPickerText(userModel(userId)), reply_markup: modelPickerKeyboard(userModel(userId)) }); return; }
+    if (key === 'back') { await panelBack(chatId, msg.message_id, userId); return; }
+    if (key === 'home') { await panelHome(chatId, msg.message_id, userId); return; }
     if (key === 'new') {
       clearUserContext(userId);
       lastFile.delete(userId);
       pendingGif.delete(userId);
-      await sendHtml(chatId, { text: UI_TEXT.newChatDone, reply_markup: mainMenuKeyboard() });
+      await editHtml(chatId, msg.message_id, UI_TEXT.newChatDone, mainMenuKeyboard());
       return;
     }
-    if (key === 'factory') { await sendHtml(chatId, { text: UI_TEXT.submenuFactory, reply_markup: factoryKeyboard() }); return; }
-    if (key === 'services') { await sendHtml(chatId, { text: UI_TEXT.submenuServices, reply_markup: servicesKeyboard() }); return; }
-    if (key === 'tools') { await sendHtml(chatId, { text: UI_TEXT.submenuTools, reply_markup: toolsKeyboard() }); return; }
-    if (key === 'addgroup') { await sendHtml(chatId, { text: UI_TEXT.submenuAddGroup, reply_markup: backKeyboard() }); return; }
-    if (key === 'support') { await sendHtml(chatId, { text: UI_TEXT.submenuSupport, reply_markup: backKeyboard() }); return; }
-    if (key === 'memory') { await sendHtml(chatId, { text: memoryText(chatId, userId), reply_markup: nextStepsKeyboard('memory') }); return; }
-    if (key === 'status') { await sendHtml(chatId, { text: statusText(), reply_markup: nextStepsKeyboard('status') }); return; }
-    if (key === 'disk') { await sendHtml(chatId, { text: diskText(), reply_markup: nextStepsKeyboard('disk') }); return; }
-    if (key === 'limits') { await sendHtml(chatId, { text: limitsText(), reply_markup: nextStepsKeyboard('limits') }); return; }
+    await showPanel(chatId, msg.message_id, key, userId);
+    return;
+  }
+  // Live one-tap actions: dollar / weather / news — edit the panel.
+  if (parts[0] === 'live') {
+    if (parts[1] === 'dollar') { await handleLiveDollar(chatId, userId, msg.message_id); return; }
+    if (parts[1] === 'weather') { await handleLiveWeather(chatId, userId, parts.slice(2).join(':') || 'تهران', msg.message_id); return; }
+    if (parts[1] === 'news') { await handleLiveNews(chatId, userId, '', msg.message_id); return; }
+    return;
+  }
+  // Browser controls (photo message): continue / stop / open / sessions.
+  // NOTE: the photo buttons send `browser:*` while the browser-panel
+  // buttons send `browse:*` — both prefixes route here.
+  if (parts[0] === 'browse' || parts[0] === 'browser') {
+    if (parts[1] === 'continue') { await browserStep(chatId, userId, 'ادامه بده'); return; }
+    if (parts[1] === 'stop') { await stopBrowserSession(chatId, userId); return; }
+    if (parts[1] === 'open') {
+      awaitingBrowserUrl.add(userId);
+      await editHtml(chatId, msg.message_id, UI_TEXT.browserAskUrl, backHomeKeyboard());
+      return;
+    }
+    if (parts[1] === 'sessions') {
+      const list = browse.listSessions();
+      await editHtml(chatId, msg.message_id,
+        list.length ? `نشست‌های ذخیره‌شده:\n${list.map((s) => `• ${escapeHtml(s.site)} — ${escapeHtml(s.savedAt || '')}`).join('\n')}` : 'نشست ذخیره‌شده‌ای نیست.',
+        backHomeKeyboard());
+      return;
+    }
+    return;
+  }
+  // Accounts: login start / saved sessions list.
+  if (parts[0] === 'login') {
+    if (parts[1] === 'start') { await startLoginFlow(chatId, userId, ''); return; }
+    if (parts[1] === 'sessions') {
+      const list = browse.listSessions();
+      await editHtml(chatId, msg.message_id,
+        list.length ? `نشست‌های ذخیره‌شده:\n${list.map((s) => `• ${escapeHtml(s.site)} — ${escapeHtml(s.savedAt || '')}`).join('\n')}` : 'نشست ذخیره‌شده‌ای نیست.',
+        backHomeKeyboard());
+      return;
+    }
+    return;
+  }
+  // Stream controls (group panel): start / pause / resume / stop / queue.
+  if (parts[0] === 'stream') {
+    const ctrl = streamControllerFor(chatId);
+    if (parts[1] === 'start') {
+      const file = lastFile.get(userId);
+      if (!file) { await editHtml(chatId, msg.message_id, UI_TEXT.streamAskFile, streamKeyboard()); return; }
+      const r = await ctrl.start(chatId, file.path, file.name);
+      if (!r.ok && r.fallback === 'file') {
+        await sendHtml(chatId, { text: UI_TEXT.streamFallbackFile });
+        await sendTelegramFile(file.kind === 'video' ? 'sendVideo' : file.kind === 'audio' ? 'sendAudio' : 'sendDocument', chatId, file.path, file.name);
+        return;
+      }
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `پخش نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      return;
+    }
+    if (parts[1] === 'pause') {
+      const r = await ctrl.pause();
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `متوقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      return;
+    }
+    if (parts[1] === 'resume') {
+      const r = await ctrl.resume();
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `ادامه نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      return;
+    }
+    if (parts[1] === 'stop') {
+      const r = await ctrl.stop();
+      await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `توقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
+      return;
+    }
+    if (parts[1] === 'queue') {
+      await editHtml(chatId, msg.message_id, streamStatusText(ctrl), streamKeyboard());
+      return;
+    }
     return;
   }
   if (parts[0] === 'factory') {
@@ -1643,11 +3202,11 @@ async function handleCallbackQuery(cb) {
       : parts[1] === 'translate' ? UI_TEXT.factoryTranslateHint
       : parts[1] === 'gif' ? UI_TEXT.factoryGifHint
       : UI_TEXT.factoryConvertHint;
-    await sendHtml(chatId, { text: hint });
+    await editHtml(chatId, msg.message_id, hint, backHomeKeyboard());
     return;
   }
   if (parts[0] === 'tools' && parts[1] === 'terminal') {
-    await sendHtml(chatId, { text: UI_TEXT.terminalHint });
+    await editHtml(chatId, msg.message_id, UI_TEXT.terminalHint, backHomeKeyboard());
     return;
   }
   if (parts[0] === 'model' && parts[1] === 'set') {
@@ -1689,6 +3248,15 @@ async function handleCallbackQuery(cb) {
       await editHtml(p.chatId, p.messageId, UI_TEXT.cancelled);
       return;
     }
+    if (p.kind === 'purchase') {
+      // The gate: purchase is only PREPARED here, never charged — the
+      // bot has no payment method of its own. requestPurchase refuses
+      // without confirmed:true, which only this yes-branch passes.
+      const r = browse.requestPurchase({ confirmed: true, amount: p.amount || p.detail, service: p.service || p.detail });
+      await editHtml(p.chatId, p.messageId,
+        r.ok ? `خرید آماده شد: ${escapeHtml(r.service)} — ${escapeHtml(String(r.amount))}\nپرداخت با روش پرداخت تو انجام می‌شود؛ تا روش پرداخت را نداده باشی، پولی جابه‌جا نمی‌شود.` : `خرید انجام نشد: ${escapeHtml(r.error || '')}`);
+      return;
+    }
     if (p.kind === 'clear-memory') {
       clearUserContext(p.userId);
       await editHtml(p.chatId, p.messageId, `${UI_TEXT.done}\nحافظه‌ی گفت‌وگوی تو پاک شد.`);
@@ -1718,36 +3286,44 @@ async function handleCallbackQuery(cb) {
 }
 
 // ---------------------------------------------------------------------------
-// Gemini (OpenAI-compatible endpoint), with key rotation on auth/rate errors.
-// ---------------------------------------------------------------------------
-
+// Gemini (OpenAI-compatible endpoint), with key rotation on auth/rate
+// errors AND model fallback: the stronger default model first; if it
+// fails on all keys (rate-limit/auth), fall back to the lite lane
+// (GEMINI_FALLBACK_MODEL). The fallback is a lane, not a silent stay.
 async function geminiStreamBody(messages, signal, model) {
   const keys = [GEMINI_API_KEY, GEMINI_API_KEY_2].filter(Boolean);
+  const models = [];
+  if (model) models.push(model);
+  else models.push(GEMINI_MODEL);
+  if (!models.includes(GEMINI_FALLBACK_MODEL)) models.push(GEMINI_FALLBACK_MODEL);
   let lastErr = new Error('GEMINI_API_KEY is not set');
-  for (let i = 0; i < keys.length; i++) {
-    let res;
-    try {
-      res = await fetch(`${GEMINI_BASE_URL}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${keys[i]}`,
-        },
-        body: JSON.stringify({ model: model || GEMINI_MODEL, messages, stream: true }),
-        signal,
-      });
-    } catch (err) {
-      lastErr = err;
-      continue; // network error: try the next key
+  for (const m of models) {
+    for (let i = 0; i < keys.length; i++) {
+      let res;
+      try {
+        res = await fetch(`${GEMINI_BASE_URL}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${keys[i]}`,
+          },
+          body: JSON.stringify({ model: m, messages, stream: true }),
+          signal,
+        });
+      } catch (err) {
+        lastErr = err;
+        continue; // network error: try the next key
+      }
+      if (res.ok) {
+        const isJson = (res.headers.get('content-type') || '').includes('application/json');
+        return { stream: res.body, isJson };
+      }
+      lastErr = new Error(`Gemini HTTP ${res.status}`);
+      // Rotate to key 2 on auth/rate-limit errors; anything else fails fast.
+      if ([401, 402, 403, 429].includes(res.status) && i + 1 < keys.length) continue;
+      if ([401, 402, 403, 429].includes(res.status)) break; // try the next model lane
+      throw lastErr;
     }
-    if (res.ok) {
-      const isJson = (res.headers.get('content-type') || '').includes('application/json');
-      return { stream: res.body, isJson };
-    }
-    lastErr = new Error(`Gemini HTTP ${res.status}`);
-    // Rotate to key 2 on auth/rate-limit errors; anything else fails fast.
-    if ([401, 402, 403, 429].includes(res.status) && i + 1 < keys.length) continue;
-    throw lastErr;
   }
   throw lastErr;
 }
@@ -2027,13 +3603,24 @@ async function makeGifFlow(userId, chatId, file, text) {
 }
 
 async function fixSrtFile(userId, chatId, file) {
+  // v3 anti-fake: count the real diff (audit before/after) and verify
+  // the output on disk BEFORE sending. The reply states what really
+  // changed — counted by code, not by the model.
+  const receipt = work.createReceipt('srt-fix');
+  receipt.markTool('srt-fix');
   try {
     const text = fs.readFileSync(file.path, 'utf8');
+    const before = auditSrt(text);
     const fixed = fixSrt(text);
+    const after = auditSrt(fixed);
+    const changed = work.countChangedBlocks(text, fixed);
     const outPath = file.path.replace(/\.[^.]+$/, '') + '-fixed.srt';
     fs.writeFileSync(outPath, fixed);
+    const verified = await work.verifyFile(outPath);
+    receipt.finish(outPath);
     await sendAction(chatId, 'upload_document');
-    await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath), 'نسخه‌ی اصلاح‌شده‌ی زیرنویس');
+    await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath),
+      `زیرنویس اصلاح شد: ${before.blocks.length} بلوک، ${before.defects.length} ایراد بود، ${after.defects.length} ایراد ماند، ${changed.changedBlocks} بلوک عوض شد (${verified.lines} خط، ${verified.bytes} بایت).`);
     try { fs.unlinkSync(outPath); } catch { /* ignore */ }
   } catch (err) {
     await sendHtml(chatId, { text: `تصحیح نشد: ${escapeHtml(err.message)}` });
@@ -2046,6 +3633,8 @@ async function syncSrtFile(userId, chatId, file) {
 }
 
 async function applySrtShift(userId, chatId, file, shiftSec) {
+  const receipt = work.createReceipt('srt-shift');
+  receipt.markTool('srt-shift');
   const text = fs.readFileSync(file.path, 'utf8');
   const blocks = parseSrt(text);
   const out = blocks.map((b, i) => {
@@ -2055,8 +3644,10 @@ async function applySrtShift(userId, chatId, file, shiftSec) {
   }).join('\n\n') + '\n';
   const outPath = file.path.replace(/\.[^.]+$/, '') + '-synced.srt';
   fs.writeFileSync(outPath, out);
+  const verified = await work.verifyFile(outPath);
+  receipt.finish(outPath);
   await sendAction(chatId, 'upload_document');
-  await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath), `زیرنویس همگام‌شده (${shiftSec > 0 ? '+' : ''}${shiftSec} ثانیه)`);
+  await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath), `زیرنویس همگام‌شده (${shiftSec > 0 ? '+' : ''}${shiftSec} ثانیه) — ${blocks.length} بلوک، ${verified.lines} خط`);
   try { fs.unlinkSync(outPath); } catch { /* ignore */ }
 }
 
@@ -2069,16 +3660,18 @@ async function convertFile(userId, chatId, file, instruction) {
   if (ext === 'srt' && /vtt/.test(instruction)) {
     const out = file.path.replace(/\.[^.]+$/, '') + '.vtt';
     fs.writeFileSync(out, srtToVtt(fs.readFileSync(file.path, 'utf8')));
+    const v = await work.verifyFile(out);
     await sendAction(chatId, 'upload_document');
-    await sendTelegramFile('sendDocument', chatId, out, path.basename(out));
+    await sendTelegramFile('sendDocument', chatId, out, path.basename(out), `تبدیل شد: srt به vtt — ${v.lines} خط`);
     try { fs.unlinkSync(out); } catch { /* ignore */ }
     return true;
   }
   if (ext === 'vtt' && /srt/.test(instruction)) {
     const out = file.path.replace(/\.[^.]+$/, '') + '.srt';
     fs.writeFileSync(out, vttToSrt(fs.readFileSync(file.path, 'utf8')));
+    const v = await work.verifyFile(out);
     await sendAction(chatId, 'upload_document');
-    await sendTelegramFile('sendDocument', chatId, out, path.basename(out));
+    await sendTelegramFile('sendDocument', chatId, out, path.basename(out), `تبدیل شد: vtt به srt — ${v.lines} خط`);
     try { fs.unlinkSync(out); } catch { /* ignore */ }
     return true;
   }
@@ -2086,15 +3679,19 @@ async function convertFile(userId, chatId, file, instruction) {
     await makeGifFlow(userId, chatId, file, instruction.replace(/گیف/g, '').trim());
     return true;
   }
-  if ((/صدا|صوت/.test(instruction)) && (file.kind === 'video' || file.kind === 'audio')) {
+  // Extract the audio track — ONLY on an explicit extraction ask.
+  // (Was a bare /صدا|صوت/ match: it hijacked every audio instruction
+  // containing the word «صدا», e.g. «تغییر صدا ۲» never reached pitch.)
+  if ((/صدا( را| رو)? جدا|صداش(و| را) جدا|استخراج صدا/.test(instruction)) && (file.kind === 'video' || file.kind === 'audio')) {
     if (!TOOLS.ffmpeg) {
       await sendHtml(chatId, { text: 'ffmpeg نصب نیست؛ جدا کردن صدا ممکن نیست.' });
       return true;
     }
     const out = file.path.replace(/\.[^.]+$/, '') + '.mp3';
     await new Promise((resolve, reject) => execFile('ffmpeg', ['-y', '-v', 'error', '-i', file.path, '-vn', '-c:a', 'libmp3lame', out], { timeout: 60000 }, (e) => (e ? reject(e) : resolve())));
+    const info = await audio.audioInfo(out);
     await sendAction(chatId, 'upload_voice');
-    await sendTelegramFile('sendAudio', chatId, out, path.basename(out));
+    await sendTelegramFile('sendAudio', chatId, out, path.basename(out), info.ok ? `صدا جدا شد — ${Math.round(info.duration_sec)} ثانیه` : undefined);
     try { fs.unlinkSync(out); } catch { /* ignore */ }
     return true;
   }
@@ -2105,8 +3702,9 @@ async function convertFile(userId, chatId, file, instruction) {
     }
     const out = file.path.replace(/\.[^.]+$/, '') + '-small.jpg';
     await new Promise((resolve, reject) => execFile('ffmpeg', ['-y', '-v', 'error', '-i', file.path, '-vf', 'scale=800:-1', out], { timeout: 30000 }, (e) => (e ? reject(e) : resolve())));
+    await work.verifyFile(out);
     await sendAction(chatId, 'upload_photo');
-    await sendTelegramFile('sendPhoto', chatId, out, path.basename(out));
+    await sendTelegramFile('sendPhoto', chatId, out, path.basename(out), 'عکس کوچک شد: عرض ۸۰۰ پیکسل');
     try { fs.unlinkSync(out); } catch { /* ignore */ }
     return true;
   }
@@ -2124,20 +3722,35 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
   await sendAction(chatId, 'typing');
   const typingTimer = setInterval(() => { if (!aiTask.cancelled) sendAction(chatId, 'typing'); }, 4000);
   let sent;
-  try {
-    sent = await tg('sendMessage', {
-      chat_id: chatId,
-      text: UI_TEXT.phaseStatus(UI_TEXT.phases, 0, 0),
-      reply_markup: stopKeyboard(aiTaskId),
-      ...(opts.replyTo ? { reply_to_message_id: opts.replyTo } : {}),
-    });
-  } catch (err) {
-    clearInterval(typingTimer);
-    aiTasks.delete(userId);
-    console.log('[mini-hermes] sendMessage failed:', err.message);
-    return '';
+  let messageId;
+  // v3 edit-in-place: a quick action edits the ANSWER message itself
+  // instead of sending a new one. Otherwise a fresh status message.
+  if (opts.editMessageId) {
+    messageId = opts.editMessageId;
+    try {
+      await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: UI_TEXT.phaseStatus(UI_TEXT.phases, 0, 0), reply_markup: stopKeyboard(aiTaskId) });
+    } catch (err) {
+      console.log('[mini-hermes] editMessageText failed:', err.message);
+      clearInterval(typingTimer);
+      aiTasks.delete(userId);
+      return '';
+    }
+  } else {
+    try {
+      sent = await tg('sendMessage', {
+        chat_id: chatId,
+        text: UI_TEXT.phaseStatus(UI_TEXT.phases, 0, 0),
+        reply_markup: stopKeyboard(aiTaskId),
+        ...(opts.replyTo ? { reply_to_message_id: opts.replyTo } : {}),
+      });
+    } catch (err) {
+      clearInterval(typingTimer);
+      aiTasks.delete(userId);
+      console.log('[mini-hermes] sendMessage failed:', err.message);
+      return '';
+    }
+    messageId = sent.message_id;
   }
-  const messageId = sent.message_id;
   aiTask.messageId = messageId;
   const startedAt = Date.now();
   const elapsed = () => Math.floor((Date.now() - startedAt) / 1000);
@@ -2193,7 +3806,7 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
   } catch (err) {
     clearInterval(phaseTimer);
     if (aiTask.cancelled || err.name === 'AbortError') {
-      await editHtml(chatId, messageId, UI_TEXT.cancelled, { inline_keyboard: [[{ text: UI_TEXT.buttons.restart, callback_data: 'retry:ai' }]] });
+      await editHtml(chatId, messageId, UI_TEXT.cancelled, { inline_keyboard: [[btn(UI_TEXT.buttons.restart, 'retry:ai')]] });
       return '';
     }
     console.log('[mini-hermes] AI failed:', err.message);
@@ -2201,7 +3814,7 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     const text = m.includes('429') ? UI_TEXT.quotaExhausted
       : (m.includes('401') || m.includes('403')) ? UI_TEXT.keysInvalid
       : m.includes('GEMINI_API_KEY is not set') ? UI_TEXT.keysMissing : ERROR_LINE;
-    await editHtml(chatId, messageId, text, { inline_keyboard: [[{ text: UI_TEXT.buttons.retry, callback_data: 'retry:ai' }], [{ text: UI_TEXT.buttons.cancel, callback_data: 'dismiss' }]] });
+    await editHtml(chatId, messageId, text, { inline_keyboard: [[btn(UI_TEXT.buttons.retry, 'retry:ai')], [btn(UI_TEXT.buttons.cancel, 'dismiss')]] });
     return '';
   } finally {
     clearInterval(phaseTimer);
@@ -2286,6 +3899,50 @@ async function aiAnalyseVideo(userId, chatId, file, instruction) {
   if (answer) pushTurn(chatId, userId, `${instruction} [ویدیو: ${file.name}]`, answer);
 }
 
+function faDigitsToEn(s) {
+  return String(s || '').replace(/[۰-۹]/g, (d) => FA_DIGITS[d]);
+}
+
+// Subtitle creation from a video: extract audio, transcribe with the
+// model, build an SRT with even timing. The timing is APPROXIMATE and
+// the caption says so — Whisper is not installed, so word-exact
+// timing does not exist here.
+async function makeSubtitlesFromVideo(userId, chatId, file) {
+  if (!TOOLS.ffmpeg) {
+    await sendHtml(chatId, { text: 'ffmpeg نصب نیست؛ زیرنویس ساخته نمی‌شود.' });
+    return;
+  }
+  const audioPath = `${file.path}-sub-audio.mp3`;
+  try {
+    await new Promise((resolve, reject) => execFile('ffmpeg', ['-y', '-v', 'error', '-i', file.path, '-vn', '-c:a', 'libmp3lame', audioPath], { timeout: 120000 }, (e) => (e ? reject(e) : resolve())));
+  } catch (e) {
+    await sendHtml(chatId, { text: `صدای ویدیو جدا نشد: ${escapeHtml(e.message)}` });
+    return;
+  }
+  const duration = probeDurationSec(file.path) || 0;
+  const audioFile = { ...file, path: audioPath, name: 'audio.mp3', kind: 'audio' };
+  const text = await aiAnalyseAudio(userId, chatId, audioFile, 'این صدا را کامل و دقیق به فارسی پیاده کن؛ هر جمله را در یک خط جدا بنویس، بدون هیچ توضیح اضافه.');
+  try { fs.unlinkSync(audioPath); } catch { /* ignore */ }
+  if (!text || !text.trim()) {
+    await sendHtml(chatId, { text: 'پیاده‌سازی صدا انجام نشد.' });
+    return;
+  }
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) {
+    await sendHtml(chatId, { text: 'متن قابل پیاده‌سازی پیدا نشد.' });
+    return;
+  }
+  const total = duration > 0 ? duration : lines.length * 3;
+  const per = total / lines.length;
+  const blocks = lines.map((ln, i) => `${i + 1}\n${srtMsToTime(Math.round(i * per * 1000))} --> ${srtMsToTime(Math.round((i + 1) * per * 1000))}\n${ln}`);
+  const outPath = file.path.replace(/\.[^.]+$/, '') + '.srt';
+  fs.writeFileSync(outPath, blocks.join('\n\n') + '\n');
+  const v = await work.verifyFile(outPath);
+  await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath),
+    `زیرنویس ساخته شد: ${lines.length} خط — زمان‌بندی تقریبی است (متن از پیاده‌سازی صدا آمده، زمان هر خط به‌صورت مساوی تقسیم شده). ${v.lines} خط، ${v.bytes} بایت.`);
+  try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+}
+
 async function analyseFile(userId, chatId, file, instruction) {
   const ext = (file.name.split('.').pop() || '').toLowerCase();
   // Conversions first: if the instruction asks for one, do it.
@@ -2308,14 +3965,81 @@ async function analyseFile(userId, chatId, file, instruction) {
     await sendHtml(chatId, { text: lines.join('\n'), reply_markup: nextStepsKeyboard('fileSrt') });
     return;
   }
+  // CSV files: real stats / top values / chart via chartstool.py
+  // (stats is pure Python; chart needs matplotlib).
+  if (ext === 'csv') {
+    const ins = instruction || '';
+    const cmd = /نمودار|چارت/.test(ins) ? 'chart' : /پرتکرار|بیشترین/.test(ins) ? 'top' : 'stats';
+    const col = (ins.match(/ستون\s+(\S+)/) || [])[1] || '';
+    let outPath = '';
+    if (cmd === 'chart') outPath = file.path.replace(/\.csv$/i, '') + '-chart.png';
+    const r = await new Promise((resolve) => {
+      execFile('python3', [path.join(__dirname, 'chartstool.py'), cmd, file.path, ...(col ? ['--col', col] : []), ...(cmd === 'chart' ? ['--out', outPath] : [])],
+        { timeout: 60000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => resolve({ err, stdout, stderr }));
+    });
+    let j = null;
+    try { j = JSON.parse(r.stdout || ''); } catch { /* not JSON */ }
+    if (r.err || !j || j.ok === false) {
+      await sendHtml(chatId, { text: `آمار CSV نشد: ${escapeHtml((j && j.error) || (r.stderr || '').trim().slice(0, 200) || 'خطا')}` });
+      return;
+    }
+    if (cmd === 'chart') {
+      const v = await work.verifyFile(outPath);
+      await sendTelegramFile('sendPhoto', chatId, outPath, path.basename(outPath), `نمودار ساخته شد: ${j.points} نقطه — ${v.bytes} بایت`);
+      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      return;
+    }
+    if (cmd === 'top') {
+      const lines = (j.top || []).map((t) => `• ${escapeHtml(String(t.value))} — ${t.count} بار`);
+      await sendHtml(chatId, { text: `پرتکرارترین‌های ستون «${escapeHtml(j.col)}»:\n${lines.join('\n') || 'چیزی نیست.'}` });
+      return;
+    }
+    if (!j.numeric) {
+      await sendHtml(chatId, { text: `آمار CSV (${escapeHtml(file.name)}): ${j.rows} ردیف — ستون «${escapeHtml(j.col)}» عدد ندارد؛ ستون را بگو («آمار ستون score»).` });
+      return;
+    }
+    await sendHtml(chatId, { text: `آمار CSV (${escapeHtml(file.name)}): ${j.rows} ردیف، ستون «${escapeHtml(j.col)}» — ${j.numeric} عدد، میانگین ${j.mean}، میانه ${j.median}، کمترین ${j.min}، بیشترین ${j.max}.` });
+    return;
+  }
   // Plain text files: read directly and summarise with the AI.
   if (TEXT_EXTS.has(ext)) {
     const text = fs.readFileSync(file.path, 'utf8').slice(0, 100000);
     await aiAnalyseText(userId, chatId, file, text, instruction || 'این متن را خلاصه کن و نکته‌های اصلی‌اش را بگو.');
     return;
   }
-  // Office files: unzip + extract text, then summarise.
+  // Office files: real doc tools first (search / edit / convert),
+  // then text extraction + summary. Full cycle: find -> edit -> verify.
   if (OFFICE_EXTS.has(ext)) {
+    const ins = instruction || '';
+    if (/جست‌وجو|پیدا کن|بگرد/.test(ins)) {
+      const q = ins.replace(/.*(جست‌وجو|پیدا کن|بگرد)\s*/, '').trim();
+      const r = await docs.docSearch(file.path, q || '');
+      if (!r.ok) { await sendHtml(chatId, { text: `جست‌وجو نشد: ${escapeHtml(r.error || '')}` }); return; }
+      const lines = [`<b>❏ جست‌وجو در ${escapeHtml(file.name)}:</b> «${escapeHtml(q)}» — <code>${r.matches}</code> مورد`];
+      for (const h of (r.hits || []).slice(0, 5)) lines.push(`• ${escapeHtml(h.where)}: ${escapeHtml(h.text)}`);
+      await sendHtml(chatId, { text: lines.join('\n') });
+      return;
+    }
+    if (/اضافه کن|ویرایش|عوض کن|بنویس/.test(ins) && !/خلاصه/.test(ins)) {
+      const textToAdd = ins.replace(/.*(اضافه کن|ویرایش|عوض کن|بنویس)\s*/, '').trim();
+      const editArgs = ext === 'xlsx'
+        ? (textToAdd ? ['--append', textToAdd] : null)
+        : (textToAdd ? ['--append', textToAdd] : null);
+      if (!editArgs) { await sendHtml(chatId, { text: 'چه چیزی اضافه کنم؟ متن را بگو.' }); return; }
+      const r = await docs.editDoc(ext, file.path, editArgs);
+      if (!r.ok) { await sendHtml(chatId, { text: `ویرایش نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendDocument', chatId, file.path, file.name,
+        `ویرایش شد: ${ext} — ${r.paragraphs || r.rows || r.slides || ''} مورد — ${r.verified ? r.verified.bytes : ''} بایت`);
+      return;
+    }
+    if (/تبدیل.*pdf|به pdf/.test(ins)) {
+      const outPath = file.path.replace(/\.[^.]+$/, '') + '.pdf';
+      const r = await docs.convertDoc(file.path, outPath);
+      if (!r.ok) { await sendHtml(chatId, { text: `تبدیل نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendDocument', chatId, outPath, path.basename(outPath), `تبدیل شد به PDF — ${r.verified ? r.verified.bytes : ''} بایت`);
+      try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+      return;
+    }
     const buf = fs.readFileSync(file.path);
     const text = extractOfficeText(buf).slice(0, 100000);
     if (!text.trim()) {
@@ -2345,10 +4069,171 @@ async function analyseFile(userId, chatId, file, instruction) {
     return;
   }
   if (file.kind === 'voice' || file.kind === 'audio') {
+    const ins = instruction || '';
+    if (/اطلاعات|مشخصات/.test(ins)) {
+      const info = await audio.audioInfo(file.path);
+      if (!info.ok) { await sendHtml(chatId, { text: `خوانده نشد: ${escapeHtml(info.error || '')}` }); return; }
+      await sendHtml(chatId, { text: `<b>♪ اطلاعات صدا:</b>\nمدت: <code>${Math.round(info.duration_sec)} ثانیه</code>\nاندازه: <code>${fmtSize(info.size_bytes)}</code>\nقالب: <code>${escapeHtml(info.format)}</code> — کدک: <code>${escapeHtml(info.codec)}</code>\nنرخ نمونه: <code>${escapeHtml(String(info.sample_rate))}</code> — کانال: <code>${escapeHtml(String(info.channels))}</code>` });
+      return;
+    }
+    const nums = faDigitsToEn(ins).match(/(\d+(?:\.\d+)?)/g) || [];
+    if (/برش|ببر|قطع/.test(ins) && nums.length >= 2) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-cut.mp3';
+      const r = await audio.cutAudio(file.path, out, Number(nums[0]), Number(nums[1]) - Number(nums[0]));
+      if (!r.ok) { await sendHtml(chatId, { text: `برش نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, out, path.basename(out), `برش داده شد: ${nums[0]} تا ${nums[1]} ثانیه — مدت جدید ${Math.round(r.duration_sec)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/سرعت|کند|تند|آهسته|سریع/.test(ins) && nums.length >= 1) {
+      const factor = Number(nums[0]);
+      const out = file.path.replace(/\.[^.]+$/, '') + '-speed.mp3';
+      const r = await audio.speedAudio(file.path, out, factor);
+      if (!r.ok) { await sendHtml(chatId, { text: `تغییر سرعت نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, out, path.basename(out), `سرعت ${factor} برابر شد — مدت جدید ${Math.round(r.duration_sec)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/وکال|صدای خواننده/.test(ins)) {
+      const outDir = path.join(os.tmpdir(), `mini-hermes-vocals-${Date.now()}`);
+      const r = await audio.isolateVocals(file.path, outDir, { mock: process.env.DEMUCS_MOCK === '1' });
+      if (!r.ok) { await sendHtml(chatId, { text: `جداسازی وکال نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, r.vocals, 'vocals.wav', `وکال جدا شد (${r.mock ? 'تست' : r.model || 'Demucs'}) — ${Math.round(r.duration_sec || 0)} ثانیه`);
+      return;
+    }
+    if (/زیر و بم|تغییر صدا|پیچ/.test(ins) && nums.length >= 1) {
+      const st = Number(nums[0]);
+      const out = file.path.replace(/\.[^.]+$/, '') + '-pitch.mp3';
+      const r = await audio.pitchAudio(file.path, out, st);
+      if (!r.ok) { await sendHtml(chatId, { text: `تغییر صدا نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, out, path.basename(out), `زیر و بم صدا ${st} نیم‌پرده عوض شد — مدت جدید ${Math.round(r.duration_sec || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/فید|محو/.test(ins) && nums.length >= 2) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-fade.mp3';
+      const r = await audio.fadeAudio(file.path, out, Number(nums[0]), Number(nums[1]));
+      if (!r.ok) { await sendHtml(chatId, { text: `فید نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, out, path.basename(out), `فید اعمال شد: ورود ${nums[0]} ثانیه، خروج ${nums[1]} ثانیه — مدت جدید ${Math.round(r.duration_sec || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/تبدیل.*(mp3|wav|ogg|m4a|flac)/.test(ins)) {
+      const fmt = (ins.match(/(mp3|wav|ogg|m4a|flac)/) || [])[1] || 'mp3';
+      const out = file.path.replace(/\.[^.]+$/, '') + '-converted.' + fmt;
+      const r = await audio.convertAudio(file.path, out);
+      if (!r.ok) { await sendHtml(chatId, { text: `تبدیل صدا نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendAudio', chatId, out, path.basename(out), `صدا به ${fmt} تبدیل شد — مدت ${Math.round(r.duration_sec || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
     await aiAnalyseAudio(userId, chatId, file, instruction || 'این صدا را پیاده کن و خلاصه‌اش را بگو.');
     return;
   }
   if (file.kind === 'video') {
+    const vins = instruction || '';
+    // Embedded subtitles: extract the real muxed track, never invent one.
+    if (/زیرنویس.*(جدا|استخراج)|استخراج زیرنویس/.test(vins)) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-sub.srt';
+      const r = await media.extractSubtitles(file.path, out);
+      if (!r.ok) { await sendHtml(chatId, { text: `زیرنویس جدا نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendDocument', chatId, out, path.basename(out), `زیرنویس داخلی جدا شد: ${r.subtitleTracks || ''} ترک${r.lang ? ` (${r.lang})` : ''}، ${r.verified ? r.verified.bytes : ''} بایت`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    const vnums = faDigitsToEn(vins).match(/(\d+(?:\.\d+)?)/g) || [];
+    // Crop/resize first: «برش قاب» must not fall into the time-trim below.
+    if (/کراپ|برش قاب/.test(vins) && vnums.length >= 2) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-crop.mp4';
+      const r = await media.cropVideo(file.path, out, Number(vnums[0]), Number(vnums[1]), 0, 0);
+      if (!r.ok) { await sendHtml(chatId, { text: `برش قاب نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `قاب ویدیو برش داده شد: ${vnums[0]}×${vnums[1]} — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/تغییر اندازه|ریسایز/.test(vins) && vnums.length >= 2) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-resize.mp4';
+      const r = await media.resizeVideo(file.path, out, Number(vnums[0]), Number(vnums[1]));
+      if (!r.ok) { await sendHtml(chatId, { text: `تغییر اندازه نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `اندازه‌ی ویدیو ${vnums[0]}×${vnums[1]} شد — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/برش|ببر|کوتاه/.test(vins) && vnums.length >= 2) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-cut.mp4';
+      const r = await media.trimVideo(file.path, out, Number(vnums[0]), Number(vnums[1]) - Number(vnums[0]));
+      if (!r.ok) { await sendHtml(chatId, { text: `برش ویدیو نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `ویدیو برش داده شد: ${vnums[0]} تا ${vnums[1]} ثانیه — مدت جدید ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/سرعت|کند|تند|آهسته|سریع/.test(vins) && vnums.length >= 1) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-speed.mp4';
+      const r = await media.speedVideo(file.path, out, Number(vnums[0]));
+      if (!r.ok) { await sendHtml(chatId, { text: `تغییر سرعت ویدیو نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `سرعت ویدیو ${vnums[0]} برابر شد — مدت جدید ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/قاب|فریم|عکس از/.test(vins)) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-frame.jpg';
+      const r = await media.grabFrame(file.path, out, vnums.length ? Number(vnums[0]) : 1);
+      if (!r.ok) { await sendHtml(chatId, { text: `قاب گرفته نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendPhoto', chatId, out, path.basename(out), `قاب ویدیو در ثانیه‌ی ${vnums[0] || 1} — ${r.verified ? r.verified.bytes : ''} بایت`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/درجه‌بندی|گرید|رنگ سینمایی/.test(vins)) {
+      const preset = /وینتیج|vintage/.test(vins) ? 'vintage' : /سیاه‌سفید|سیاه|bw/.test(vins) ? 'bw' : /گرم|warm/.test(vins) ? 'warm' : /سرد|cold/.test(vins) ? 'cold' : 'cinematic';
+      const out = file.path.replace(/\.[^.]+$/, '') + '-grade.mp4';
+      const r = await media.gradeVideo(file.path, out, preset);
+      if (!r.ok) { await sendHtml(chatId, { text: `درجه‌بندی نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `درجه‌بندی رنگ اعمال شد (${preset}) — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/عمودی/.test(vins)) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-vertical.mp4';
+      const r = await media.verticalVideo(file.path, out);
+      if (!r.ok) { await sendHtml(chatId, { text: `عمودی نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `ویدیو عمودی شد (پس‌زمینه‌ی محو) — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/فشرده|کم‌حجم/.test(vins)) {
+      const out = file.path.replace(/\.[^.]+$/, '') + '-small.mp4';
+      const r = await media.compressVideo(file.path, out);
+      if (!r.ok) { await sendHtml(chatId, { text: `فشرده‌سازی نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `ویدیو فشرده شد — ${r.verified ? r.verified.bytes : ''} بایت، مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/واترمارک/.test(vins)) {
+      const text = vins.replace(/.*واترمارک\s*/, '').trim() || 'Mini-Hermes';
+      const out = file.path.replace(/\.[^.]+$/, '') + '-wm.mp4';
+      const r = await media.watermarkVideo(file.path, out, text);
+      if (!r.ok) { await sendHtml(chatId, { text: `واترمارک نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `واترمارک «${text}» روی ویدیو خورد — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    if (/متن روی ویدیو|نوشته روی ویدیو/.test(vins)) {
+      const text = vins.replace(/.*(?:متن روی ویدیو|نوشته روی ویدیو)\s*/, '').trim();
+      if (!text) { await sendHtml(chatId, { text: 'متن را بگو؛ مثلاً «متن روی ویدیو سلام دنیا».' }); return; }
+      const out = file.path.replace(/\.[^.]+$/, '') + '-text.mp4';
+      const r = await media.burnTextVideo(file.path, out, text);
+      if (!r.ok) { await sendHtml(chatId, { text: `متن روی ویدیو نشد: ${escapeHtml(r.error || '')}` }); return; }
+      await sendTelegramFile('sendVideo', chatId, out, path.basename(out), `متن «${text}» روی ویدیو نوشته شد — مدت ${Math.round((r.info && r.info.duration_sec) || 0)} ثانیه`);
+      try { fs.unlinkSync(out); } catch { /* ignore */ }
+      return;
+    }
+    // Subtitle creation: extract audio -> model transcription -> SRT
+    // with EVEN timing (stated plainly as approximate — Whisper is
+    // not installed, so word-exact timing does not exist here).
+    if (/زیرنویس بساز/.test(instruction || '')) {
+      await makeSubtitlesFromVideo(userId, chatId, file);
+      return;
+    }
     await aiAnalyseVideo(userId, chatId, file, instruction || 'این ویدیو را توصیف کن.');
     return;
   }
@@ -2526,6 +4411,223 @@ async function handleTrigger(hit) {
     // Not a number: fall through to normal handling.
   }
 
+  // Login flow: the next message is a credential — it must NEVER
+  // reach the AI, the history, or the memory file. Checked first.
+  // A command (e.g. /cancel) cancels the login flow instead.
+  if (awaitingLogin.has(userId)) {
+    if (cleanText.startsWith('/')) {
+      const st = awaitingLogin.get(userId);
+      awaitingLogin.delete(userId);
+      if (st.session) { try { await st.session.close(); } catch { /* ignore */ } }
+    } else {
+      await handleLoginStep(msg, cleanText);
+      return;
+    }
+  }
+
+  // Browser URL waiting: the next message is the page address.
+  if (awaitingBrowserUrl.has(userId)) {
+    awaitingBrowserUrl.delete(userId);
+    await startBrowserSession(chatId, userId, cleanText);
+    return;
+  }
+
+  // Browser session active: free-text instructions go to the browser.
+  if (browserSessions.has(userId) && !cleanText.startsWith('/')) {
+    await browserStep(chatId, userId, cleanText);
+    return;
+  }
+
+  // Purchase gate: any purchase / paid key / money-spending needs the
+  // user's explicit yes first, with the exact amount/service shown.
+  // The bot prepares the confirm card; nothing is bought here.
+  if (/^(خرید|بخر|پرداخت)/.test(cleanText) || /بخرم|خرید کن|پرداخت کن/.test(cleanText)) {
+    if (browse.isAbuseRequest(cleanText)) {
+      await sendHtml(chatId, { text: UI_TEXT.abuseRefusal, reply_to_message_id: msg.message_id });
+      return;
+    }
+    await createConfirm(msg, 'purchase', cleanText, { amount: cleanText, service: cleanText });
+    return;
+  }
+
+  // v3 live routing (freshness rule): a live question goes to a live
+  // tool BEFORE the model answers — never from model memory.
+  // Group scope applies here too (same check as below for chat).
+  if (!isPrivate && !hit.isOwner) {
+    if (hit.granted === 'expired') {
+      await sendHtml(chatId, { text: UI_TEXT.groupGrantExpired });
+      return;
+    }
+    const liveScope = requestScope(cleanText, null, false);
+    if (!hit.granted || !hit.granted.includes(liveScope)) {
+      await sendHtml(chatId, { text: UI_TEXT.groupGrantOnly((hit.granted || []).map((x) => SCOPE_LABELS[x]).join('، ') || 'هیچ') });
+      return;
+    }
+  }
+  const liveIntent = live.classifyLiveIntent(cleanText);
+  if (liveIntent) {
+    if (liveIntent.kind === 'dollar') { await handleLiveDollar(chatId, userId); return; }
+    if (liveIntent.kind === 'weather') { await handleLiveWeather(chatId, userId, liveIntent.city || 'تهران'); return; }
+    if (liveIntent.kind === 'news') { await handleLiveNews(chatId, userId, liveIntent.topic || 'ایران'); return; }
+    if (liveIntent.kind === 'search') { await handleLiveSearch(chatId, userId, liveIntent.query); return; }
+  }
+
+  // v3 knowledge routing: explicit topic requests go to the real tools.
+  if (/^باز کن\s+https?:\/\//.test(cleanText) || /^باز کن\s+\S+\.\S+/.test(cleanText)) {
+    await startBrowserSession(chatId, userId, cleanText.replace(/^باز کن\s+/, ''));
+    return;
+  }
+  if (/^متن صفحه\s+https?:\/\//.test(cleanText) || /^متن\s+https?:\/\//.test(cleanText)) {
+    await handleReadPageCommand(chatId, userId, cleanText.replace(/^متن( صفحه)?\s+/, ''));
+    return;
+  }
+  if (/^وارد شو\s+/.test(cleanText)) {
+    await startLoginFlow(chatId, userId, cleanText.replace(/^وارد شو\s+/, ''));
+    return;
+  }
+  if (/^(پخش کن|پخش)\s+/.test(cleanText) && !isPrivate) {
+    await handleStreamCommand(chatId, userId, cleanText.replace(/^(پخش کن|پخش)\s+/, ''), msg);
+    return;
+  }
+  if (/^(آرکایو|arxiv)\s+/i.test(cleanText)) {
+    await handleArxivCommand(chatId, userId, cleanText.replace(/^(آرکایو|arxiv)\s+/i, ''));
+    return;
+  }
+  if (/^(پاب‌مد|pubmed)\s+/i.test(cleanText)) {
+    await handlePubMedCommand(chatId, userId, cleanText.replace(/^(پاب‌مد|pubmed)\s+/i, ''));
+    return;
+  }
+  if (/^(مقاله|پژوهش|کتاب)\s+/.test(cleanText) || /مقاله.*(پیدا|بگرد|جست‌وجو)/.test(cleanText)) {
+    await handleResearch(chatId, userId, cleanText.replace(/^(مقاله|پژوهش|کتاب)\s+/, '').replace(/مقاله.*(پیدا|بگرد|جست‌وجو)\s*/, ''));
+    return;
+  }
+  if (/^دارو\s+/.test(cleanText) || /داروی\s+\S+/.test(cleanText)) {
+    const name = cleanText.replace(/^دارو\s+/, '').replace(/داروی\s+/, '').split(/\s+/)[0];
+    await handleDrug(chatId, userId, name);
+    return;
+  }
+  if (/^فیلم\s+/.test(cleanText) || /^سریال\s+/.test(cleanText) || /ترند امروز/.test(cleanText)) {
+    await handleMovie(chatId, userId, cleanText.replace(/^(فیلم|سریال)\s+/, ''));
+    return;
+  }
+  if (/^نتیجه.*(زنده|امروز)/.test(cleanText) || /^جدول\s+/.test(cleanText)) {
+    await handleScores(chatId, userId, '');
+    return;
+  }
+  if (/^رادیو\s+/.test(cleanText)) {
+    await handleRadio(chatId, userId, cleanText.replace(/^رادیو\s+/, ''));
+    return;
+  }
+  if (/^(آهنگ|موزیک)\s+/.test(cleanText)) {
+    await handleMusic(chatId, userId, cleanText.replace(/^(آهنگ|موزیک)\s+/, ''));
+    return;
+  }
+  // Full-file request for a song, wherever «آهنگ/موزیک» sits in the text:
+  // must reach the plain refusal, never the model.
+  if (/فایل کامل/.test(cleanText) && /(آهنگ|موزیک|موسیقی)/.test(cleanText)) {
+    await handleMusic(chatId, userId, cleanText);
+    return;
+  }
+  if (/بازی بساز/.test(cleanText)) {
+    const genre = cleanText.replace(/.*بازی بساز\s*/, '').split(/\s+/)[0] || 'runner';
+    await handleGameCommand(chatId, userId, genre);
+    return;
+  }
+  if (/سایت بساز/.test(cleanText)) {
+    await handleSiteCommand(chatId, userId, cleanText.replace(/.*سایت بساز\s*/, ''));
+    return;
+  }
+  if (/بات بساز|بات تلگرام بساز/.test(cleanText)) {
+    const name = cleanText.replace(/.*بات( تلگرام)? بساز\s*/, '').split(/\s+/)[0] || 'my-bot';
+    await handleBotCommand(chatId, userId, name);
+    return;
+  }
+  if (/سند بساز|ورد بساز|اکسل بساز|پاورپوینت بساز/.test(cleanText)) {
+    const kind = /اکسل/.test(cleanText) ? 'xlsx' : /پاورپوینت/.test(cleanText) ? 'pptx' : /pdf/i.test(cleanText) ? 'pdf' : 'docx';
+    await handleDocCommand(chatId, userId, `${kind} ${cleanText.replace(/.*(سند|ورد|اکسل|پاورپوینت) بساز\s*/, '')}`);
+    return;
+  }
+  // v3 daily tools (wired modules — reminders, notes, watchers, watchlist,
+  // dates, places, downloads, images, TTS, ApiTap, whois).
+  if (/^(یادآوری|یادم بنداز)\s+([\d۰-۹]+)\s+([\s\S]+)$/.test(cleanText)) {
+    const m = cleanText.match(/^(?:یادآوری|یادم بنداز)\s+([\d۰-۹]+)\s+([\s\S]+)$/);
+    await handleRemindCommand(chatId, userId, `${m[1]} ${m[2]}`);
+    return;
+  }
+  if (/^یادآوری‌های? من/.test(cleanText)) {
+    await handleRemindersCommand(chatId, userId);
+    return;
+  }
+  if (/^یادداشت\s+/.test(cleanText)) {
+    await handleNoteCommand(chatId, userId, cleanText.replace(/^یادداشت\s+/, ''));
+    return;
+  }
+  if (/^یادداشت‌ها/.test(cleanText)) {
+    await handleNotesCommand(chatId, userId);
+    return;
+  }
+  if (/^دیده‌بان\s+https?:\/\//.test(cleanText)) {
+    await handleWatchCommand(chatId, userId, cleanText.replace(/^دیده‌بان\s+/, ''));
+    return;
+  }
+  if (/^دیده‌بان‌های? من/.test(cleanText)) {
+    await handleWatchersCommand(chatId, userId);
+    return;
+  }
+  if (/^(واش‌لیست|فهرست تماشا)\b/.test(cleanText)) {
+    await handleWatchlistCommand(chatId, userId, cleanText.replace(/^(واش‌لیست|فهرست تماشا)\s*/, ''));
+    return;
+  }
+  if (/^(تاریخ امروز|امروز چه روزی|تاریخ)\b/.test(cleanText)) {
+    await handleDateCommand(chatId, userId, '');
+    return;
+  }
+  if (/^(کجاست|آدرس|مکان)\s+/.test(cleanText)) {
+    await handlePlaceCommand(chatId, userId, cleanText.replace(/^(کجاست|آدرس|مکان)\s+/, ''));
+    return;
+  }
+  if (/^دانلود\s+https?:\/\//.test(cleanText)) {
+    await handleDownloadCommand(chatId, userId, cleanText.replace(/^دانلود\s+/, ''));
+    return;
+  }
+  if (/^(عکس بساز|تصویر بساز)\s+/.test(cleanText)) {
+    await handleImageCommand(chatId, userId, cleanText.replace(/^(عکس بساز|تصویر بساز)\s+/, ''));
+    return;
+  }
+  if (/^کارت نقل‌قول\s+/.test(cleanText)) {
+    const text = cleanText.replace(/^کارت نقل‌قول\s+/, '').trim();
+    const outPath = path.join(os.tmpdir(), `mini-hermes-quote-${Date.now()}.png`);
+    const r = await media.quoteCard(text, outPath);
+    if (!r.ok) { await sendHtml(chatId, { text: `کارت ساخته نشد: ${escapeHtml(r.error || '')}` }); return; }
+    await sendTelegramFile('sendPhoto', chatId, outPath, 'quote.png', `کارت نقل‌قول ساخته شد: «${escapeHtml(text)}» — ${r.verified ? r.verified.bytes : ''} بایت.`);
+    try { fs.unlinkSync(outPath); } catch { /* ignore */ }
+    return;
+  }
+  if (/^دیوکانتنر بساز/.test(cleanText)) {
+    await handleConfigCommand(chatId, userId, `devcontainer ${cleanText.replace(/^دیوکانتنر بساز\s*/, '')}`);
+    return;
+  }
+  if (/^قالب env/.test(cleanText)) {
+    await handleConfigCommand(chatId, userId, 'env');
+    return;
+  }
+  if (/^ورک‌فلو بساز/.test(cleanText)) {
+    await handleConfigCommand(chatId, userId, `workflow ${cleanText.replace(/^ورک‌فلو بساز\s*/, '')}`);
+    return;
+  }
+  if (/^(بخوان|تلفظ کن)\s+/.test(cleanText)) {
+    await handleSpeakCommand(chatId, userId, cleanText.replace(/^(بخوان|تلفظ کن)\s+/, ''));
+    return;
+  }
+  if (/^اپی‌تپ\s+/.test(cleanText)) {
+    await handleApitapCommand(chatId, userId, cleanText.replace(/^اپی‌تپ\s+/, ''));
+    return;
+  }
+  if (/^دامنه\s+\S+/.test(cleanText)) {
+    await handleWhoisCommand(chatId, userId, cleanText.replace(/^دامنه\s+/, ''));
+    return;
+  }
+
   // Secrets never reach the AI or the memory: stored / returned locally.
   const secretParsed = parseSecretMessage(cleanText);
   if (secretParsed) {
@@ -2655,7 +4757,7 @@ async function handleTrigger(hit) {
     ...history,
     { role: 'user', content: cleanText },
   ];
-  const answer = await aiStreamAnswer(chatId, userId, messages, userModel(userId), { replyTo: msg.message_id });
+  const answer = await aiStreamAnswer(chatId, userId, messages, userModel(userId), { replyTo: msg.message_id, editMessageId: hit.editMessageId || undefined });
   if (answer) {
     lastAiAnswer.set(userId, answer);
     pushTurn(chatId, userId, cleanText, answer);
@@ -2722,6 +4824,7 @@ async function pollLoop() {
 }
 
 function shutdown() {
+  quota.closeSession(); // flush the last minutes into usage.json
   if (!polling) return;
   polling = false;
   console.log('[mini-hermes] stopping…');
@@ -2742,5 +4845,15 @@ process.on('SIGINT', shutdown);
     }
   }
   console.log(`[mini-hermes] polling started (getUpdates, long polling, timeout ${POLL_TIMEOUT}s)`);
+  quota.startSession();
+  setInterval(() => quota.heartbeat(), quota.HEARTBEAT_MS).unref();
+  // Re-arm reminders + watchers saved from the previous run (they only
+  // fire while this process is awake — the codespace sleeps otherwise).
+  try {
+    const rearmed = scheduler.rearmAll();
+    console.log(`[mini-hermes] scheduler re-armed: ${rearmed.reminders} reminders, ${rearmed.watchers} watchers`);
+  } catch (err) {
+    console.log('[mini-hermes] scheduler re-arm failed:', err.message);
+  }
   await pollLoop();
 })();

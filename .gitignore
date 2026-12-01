@@ -2,9 +2,12 @@
 # memory.local.json holds per-user facts and conversation summaries
 # (no secrets, but private all the same). secrets.local.json holds
 # stored secrets (chmod 600). mini-hermes.log is runtime noise.
+# usage.json holds only Codespaces run-time minute counters (no
+# secrets, no personal data) — local only, rebuilt from zero if lost.
 memory.local.json
 secrets.local.json
 mini-hermes.log
+usage.json
 # The Soma userbot session file IS the Soma account — never commit it.
 userbot/*.session
 userbot/*.session-journal
@@ -12,3 +15,12 @@ userbot/.env
 *.session
 *.session-journal
 .env
+# v3 local state — never committed or pushed.
+browser-sessions.local.json
+schedules.local.json
+watchlist.local.json
+userbot/stream-state.json
+userbot/stream.sock
+.demucs-probe/
+node_modules/
+.mini-hermes-tools/
