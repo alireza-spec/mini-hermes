@@ -8,10 +8,10 @@
 >
 > `server.js` DOES load `skills.js` (v4): `/skills` shows the honest
 > coverage and `/skill <نام> <متن>` runs a wired skill for real; the
-> AI prompt only lists wired skills. 168 wired / 0 missing (see below).
+> AI prompt only lists wired skills. 169 wired / 0 missing (see below).
 
-- Total skill files: **168**
-- WIRED: **168**
+- Total skill files: **169**
+- WIRED: **169**
 - MISSING: **0**
 - Generated: 2026-12-01 (v6, from skills.js — re-run the generator after any map change: `node scripts/gen-skills-coverage.js`)
 
@@ -30,6 +30,7 @@
 | `call-preparation` | WIRED | callscript.js → buildCallScript | فقط متن آماده‌ی تماس فارسی — ربات تلفن ندارد و نمی‌تواند تماس بگیرد؛ علت را هر بار می‌گوید. |
 | `cinema-news-box-office-trailers` | WIRED | live.js → searchNews | جست‌وجوی زنده‌ی خبر سینما؛ فروش گیشه و تریلر جداگانه ندارد. فروش گیشه به OMDb (کلید OMDB_API_KEY — رایگان، ۱٬۰۰۰ درخواست در روز — در انتظار، جزییات در docs/api-inventory.md) و تریلر به YouTube Data API (کلید YOUTUBE_API_KEY — در انتظار، مالک ماژول TMDB/فیلم کارگر مهارت‌هاست) نیاز دارد؛ تا آن موقع فقط خبر زنده برمی‌گردد. |
 | `cinematic-color-grading` | WIRED | media.js → gradeVideo | به فایل ویدیویی ورودی نیاز دارد. |
+| `cleanup-files` | WIRED | cleanup.js → listGenerated/deleteItem/deleteAll | پاک‌سازی فایل‌های دانلود/ساخته‌شده برای تو (بخش /cleanup): لیست با اندازه‌ی واقعی از دیسک + حذف تکی یا همه با کارت تایید/لغو (یک‌بارمصرف)؛ ابزارها، مهارت‌ها، کد، رازها و فایل‌های وضعیت هرگز لیست/حذف نمی‌شوند — فقط mini-hermes-* در پوشه‌ی موقت؛ فرار از مسیر (../ و لینک به بیرون) رد می‌شود. |
 | `cloudflare` | WIRED | cloudflare.js → listWorkers/deployWorker/readWorkerCode/listD1/queryD1/listKvNamespaces/putKvValue/listAiModels/runAi/listR2Buckets/listPagesProjects/deployPages/listSecrets/putSecret/listRoutes/createRoute/listWebhooks/createWebhook/accountStatus/signupPrepare/loginWithPassword | کلاینت کامل Cloudflare API (ورکر/D1/KV/AI/Pages/R2/راز/روت/وبهک)؛ توکن از env یا «cloudflare-token» در چت خصوصی؛ همه‌ی نوشتن/دیپلوی/حذف با گیت تایید temp-approval (پیشنهاد + تایید تو، ۵ دقیقه، یک‌بارمصرف) — بدون تایید هیچ چیزی عوض نمی‌شود. |
 | `collage-quote-cards` | WIRED | media.js+formats.js → collage/quoteCard/formats.removeBackground | کلاژ عکس یا کارت نقل‌قول با Pillow؛ به فایل عکس ورودی نیاز دارد. حذف پس‌زمینه (action=remove-bg) با formats.js (rembg). |
 | `contacts-list` | WIRED | contacts.js → addContact/listContacts/searchContacts/removeContact | فهرست مخاطب‌های خود ربات؛ مخاطب‌های گوشی را نمی‌بیند (دسترسی به دفترچه‌ی گوشی از کداسپیس ممکن نیست). |
@@ -188,7 +189,7 @@
 
 ## What MISSING means in practice
 
-All 168 skills are WIRED — none missing. A skill that needs a
+All 169 skills are WIRED — none missing. A skill that needs a
 key, token or login (Instagram, Spotify, Cloudflare, Supabase,
 Gmail, AudD, …) is wired through its real client and fails
 honestly naming the missing credential when it is not set;

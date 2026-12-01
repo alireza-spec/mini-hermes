@@ -1,19 +1,19 @@
 // skills.js — Mini-Hermes v6 skills dispatcher.
 //
-// What this is: the 168 skill files in skills/ are reference texts.
+// What this is: the 169 skill files in skills/ are reference texts.
 // This module is the first thing that actually EXECUTES them: it reads
 // the skills/ directory, maps every skill file to a real implementation
 // in an existing module (live, browse, media, docs, audio, games, dev,
 // knowledge, work, schedule, watchlist, dates, stream, apitap,
 // chartstool.py) or to a v6 module (social, cloud, email, drafts,
 // credential, reports, music, tgsearch, presentation, alerts), and
-// runSkill() dispatches to the real function. v6.4: 168/168 wired
+// runSkill() dispatches to the real function. v6.4: 169/169 wired
 // (140 base + crypto-trading + livetv + file-operations from sibling workers + 9
 // SILCO-PARITY ports: goals, finance, health, meeting,
 // deep-research, contacts, knowledge-org, payment-prep, call-prep + 3 VPN section: vpn-proxy, v2ray-configs, subscription-management
 // + 6 JUDGMENT items 2026-12-02: qr-codes, voice-transcription,
-// ocr-text, url-tools, pdf-tools, self-diagnostics).
-// v6.5: +deploy-platforms + dm-credentials → 168/168 wired;
+// ocr-text, url-tools, pdf-tools, self-diagnostics + cleanup-files).
+// v6.5: +deploy-platforms + dm-credentials → 169/169 wired;
 // cloudflare deepened to full mastery (cloudflare.js).
 //
 // HONESTY RULE (user order 2026-12-01): a skill counts as WIRED only
@@ -124,6 +124,7 @@ const formats = require('./formats'); // per-format sweep 2026-12-02: pdf/epub/f
 const fileintake = require('./fileintake'); // per-format sweep 2026-12-02: universal file input — identify + parse any incoming file
 const urltools = require('./urltools'); // v6.4 JUDGMENT: URL tools — shorten (is.gd/TinyURL, no key), expand, check
 const selftest = require('./selftest'); // v6.4 JUDGMENT: /selftest + live disk guard (8 GB floor — the Altare lesson)
+const cleanup = require('./cleanup'); // v6.4: /cleanup — list + delete bot-made/downloaded files (never tools/skills/code/secrets)
 
 const SKILLS_DIR = path.join(__dirname, 'skills');
 const CHARTSTOOL = path.join(__dirname, 'chartstool.py');
@@ -648,7 +649,7 @@ function listServerFiles(dirPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Coverage map. One entry per skill file in skills/ (168).
+// Coverage map. One entry per skill file in skills/ (169).
 //   status: 'wired' | 'missing'
 //   module/fn: what actually executes it (null when missing)
 //   note: Persian, specific — a limitation when wired, the reason when missing
@@ -671,6 +672,7 @@ const COVERAGE = [
   { name: 'call-preparation', status: 'wired', module: 'callscript.js', fn: 'buildCallScript', note: 'فقط متن آماده‌ی تماس فارسی — ربات تلفن ندارد و نمی‌تواند تماس بگیرد؛ علت را هر بار می‌گوید.', run: async (a, c) => callscript.buildCallScript({ business: textArg(a, ['business', 'to', 'query', 'text']), purpose: textArg(a, ['purpose', 'reason']), questions: Array.isArray(a.questions) ? a.questions : [], details: textArg(a, ['details']) }, { ai: getAi(c) }) },
   { name: 'cinema-news-box-office-trailers', status: 'wired', module: 'live.js', fn: 'searchNews', note: 'جست‌وجوی زنده‌ی خبر سینما؛ فروش گیشه و تریلر جداگانه ندارد. فروش گیشه به OMDb (کلید OMDB_API_KEY — رایگان، ۱٬۰۰۰ درخواست در روز — در انتظار، جزییات در docs/api-inventory.md) و تریلر به YouTube Data API (کلید YOUTUBE_API_KEY — در انتظار، مالک ماژول TMDB/فیلم کارگر مهارت‌هاست) نیاز دارد؛ تا آن موقع فقط خبر زنده برمی‌گردد.', run: async (a, c) => live.searchNews(textArg(a, ['topic', 'query']) || 'سینما', c.fetchImpl) },
   { name: 'cinematic-color-grading', status: 'wired', module: 'media.js', fn: 'gradeVideo', note: 'به فایل ویدیویی ورودی نیاز دارد.', run: async (a, c) => { const f = textArg(a, ['file', 'inFile']); if (!f) return { ok: false, error: 'فایل ویدیویی را بده.' }; return media.gradeVideo(f, a.outFile || outPath(c, 'graded', 'mp4'), a.preset || 'cinematic'); } },
+  { name: 'cleanup-files', status: 'wired', module: 'cleanup.js', fn: 'listGenerated/deleteItem/deleteAll', note: 'پاک‌سازی فایل‌های دانلود/ساخته‌شده برای تو (بخش /cleanup): لیست با اندازه‌ی واقعی از دیسک + حذف تکی یا همه با کارت تایید/لغو (یک‌بارمصرف)؛ ابزارها، مهارت‌ها، کد، رازها و فایل‌های وضعیت هرگز لیست/حذف نمی‌شوند — فقط mini-hermes-* در پوشه‌ی موقت؛ فرار از مسیر (../ و لینک به بیرون) رد می‌شود.', run: async (a) => { const q = textArg(a, ['query', 'text']) || ''; const mDel = q.match(/^(?:حذف|delete|del|remove)\s+(.+)$/i); const mAll = /^(?:حذف همه|delete all|پاک کن همه)/i.test(q); const action = String(a.action || (mAll ? 'delete-all' : mDel ? 'delete' : 'list')).toLowerCase(); const confirmed = a.confirmed === true || a.confirm === true; if (action === 'delete') return cleanup.deleteItem(textArg(a, ['target', 'file', 'name']) || (mDel ? mDel[1].trim() : ''), confirmed); if (action === 'delete-all' || action === 'deleteall') return cleanup.deleteAll(a.names || a.items || null, confirmed); if (action === 'disk') return cleanup.diskStatus(); return cleanup.listGenerated(); } },
   { name: 'cloudflare', status: 'wired', module: 'cloudflare.js', fn: 'listWorkers/deployWorker/readWorkerCode/listD1/queryD1/listKvNamespaces/putKvValue/listAiModels/runAi/listR2Buckets/listPagesProjects/deployPages/listSecrets/putSecret/listRoutes/createRoute/listWebhooks/createWebhook/accountStatus/signupPrepare/loginWithPassword', note: 'کلاینت کامل Cloudflare API (ورکر/D1/KV/AI/Pages/R2/راز/روت/وبهک)؛ توکن از env یا «cloudflare-token» در چت خصوصی؛ همه‌ی نوشتن/دیپلوی/حذف با گیت تایید temp-approval (پیشنهاد + تایید تو، ۵ دقیقه، یک‌بارمصرف) — بدون تایید هیچ چیزی عوض نمی‌شود.', run: async (a, c) => {
     const f = c.fetchImpl;
     const parsed = parseCfText(textArg(a, ['text', 'query']) || '');

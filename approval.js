@@ -48,6 +48,8 @@ const GATE_TABLE = {
   order: { gate: 'gated', kind: 'order', why: 'خرید/رزرو: پول یا تعهد بیرونی جابه‌جا می‌شود.' },
   'goal-delete': { gate: 'gated', kind: 'goal-delete', why: 'حذف هدف: برگشت ندارد.' },
   'contact-delete': { gate: 'gated', kind: 'contact-delete', why: 'حذف مخاطب: برگشت ندارد.' },
+  'cleanup-delete': { gate: 'gated', kind: 'cleanup-delete', why: 'حذف فایل دانلود/ساخته‌شده: برگشت ندارد.' },
+  'cleanup-delete-all': { gate: 'gated', kind: 'cleanup-delete-all', why: 'حذف همه‌ی فایل‌های لیست‌شده: برگشت ندارد.' },
   // REQUEST-IS-APPROVAL — the request itself is the approval.
   'goal-add': { gate: 'request', why: 'ثبت هدف: خودِ درخواست، تایید است.' },
   'goal-complete': { gate: 'request', why: 'تمام‌کردن هدف: خودِ درخواست، تایید است.' },

@@ -171,7 +171,7 @@ const mutatingCalls = () => calls.filter((c) => ['PUT', 'POST', 'PATCH', 'DELETE
 async function main() {
   // 0. Coverage sanity.
   const cov = skills.listSkills();
-  check('coverage 168/168/0', cov.total === 168 && cov.wired === 168 && cov.missing === 0, JSON.stringify({ total: cov.total, wired: cov.wired, missing: cov.missing }));
+  check('coverage 169/169/0', cov.total === 169 && cov.wired === 169 && cov.missing === 0, JSON.stringify({ total: cov.total, wired: cov.wired, missing: cov.missing }));
   check('coverage in sync with disk', skills.verifyCoverageAgainstDisk().inSync === true);
 
   // 1. Missing token → plain refusal, NO HTTP call.
