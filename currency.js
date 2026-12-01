@@ -99,7 +99,7 @@ const FA_NAME_ALIASES = {
   'ین': 'JPY', 'ینژاپن': 'JPY', 'یوان': 'CNY', 'یوانچین': 'CNY',
   'روبل': 'RUB', 'روبلروسیه': 'RUB',
   'ریالعربستان': 'SAR', 'ریالقطر': 'QAR', 'ریالعمان': 'OMR',
-  'افغانی': 'AFN', 'روپیههند': 'INR', 'روپیهپاکستان': 'PKR',
+  'افغانی': 'AFN', 'روپیه': 'INR', 'روپیههند': 'INR', 'روپیهپاکستان': 'PKR',
   'وون': 'KRW', 'وونکره': 'KRW', 'منات': 'AZN',
   'درام': 'AMD', 'لاری': 'GEL', 'بات': 'THB', 'رینگیت': 'MYR',
   'کرونسوئد': 'SEK', 'کروننروژ': 'NOK', 'کروندانمارک': 'DKK',
@@ -110,24 +110,78 @@ const FA_NAME_ALIASES = {
   'دلارسنگاپور': 'SGD', 'دلارهنگکنگ': 'HKD',
 };
 
+// Short English names, DERIVED from CURRENCY_NAMES so the vocabulary
+// stays in one place: the last word of each English name
+// ("US Dollar" -> "dollar", "Turkish Lira" -> "lira", "Saudi Riyal"
+// -> "riyal"). First claim wins in table order, so "dollar" is USD,
+// "pound" is GBP and "riyal" is SAR — the same precedence the Persian
+// aliases use. Plurals ("dollars", "euros") resolve too.
+// "dinar" is excluded from the derivation on purpose: bare «دینار»
+// is the Iraqi dinar (FA_NAME_ALIASES), while table order would claim
+// it for Kuwait first. It is set explicitly below.
+const EN_NAME_ALIASES = {};
+for (const [code, names] of Object.entries(CURRENCY_NAMES)) {
+  const last = names.en.toLowerCase().split(/\s+/).pop();
+  if (last === 'dinar') continue;
+  if (!EN_NAME_ALIASES[last]) EN_NAME_ALIASES[last] = code;
+  if (!EN_NAME_ALIASES[last + 's']) EN_NAME_ALIASES[last + 's'] = code;
+}
+EN_NAME_ALIASES.dinar = 'IQD';
+EN_NAME_ALIASES.dinars = 'IQD';
+// Same rule for "rial": table order would claim it for Oman, but bare
+// «ریال» is the Iranian rial (FA_NAME_ALIASES).
+EN_NAME_ALIASES.rial = 'IRR';
+EN_NAME_ALIASES.rials = 'IRR';
+// Spellings the table does not contain.
+EN_NAME_ALIASES.sterling = 'GBP';
+EN_NAME_ALIASES.rouble = 'RUB';
+EN_NAME_ALIASES.roubles = 'RUB';
+
+// Currency symbols. ¥ is shared by JPY and CNY — it resolves to JPY
+// (the common association); یوان/ین or the code disambiguate.
+const SYMBOL_ALIASES = {
+  '$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY',
+  '₹': 'INR', '₽': 'RUB', '₺': 'TRY',
+};
+
+// Normalize a raw user reply BEFORE lookup: trim, lowercase Latin
+// letters (Persian is unaffected), strip trailing ؟?.,! (the bot's
+// «کدوم ارز؟» prompt invites a trailing ؟), collapse internal
+// whitespace. The raw string is never looked up.
+function normalizeCurrencyQuery(q) {
+  return String(q || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[؟?.,!]+$/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function resolveCurrency(query) {
-  const q = String(query || '').trim();
-  if (!q) return null;
-  const upper = q.toUpperCase().replace(/[^A-Z]/g, '');
+  const nq = normalizeCurrencyQuery(query);
+  if (!nq) return null;
+  if (SYMBOL_ALIASES[nq]) {
+    return { code: SYMBOL_ALIASES[nq], unit: 'CODE' };
+  }
+  const norm = normalizeFaName(nq);
+  if (FA_NAME_ALIASES[norm]) {
+    return { code: FA_NAME_ALIASES[norm], unit: norm === 'تومان' ? 'TOMAN' : 'CODE' };
+  }
+  if (EN_NAME_ALIASES[nq]) {
+    return { code: EN_NAME_ALIASES[nq], unit: 'CODE' };
+  }
+  for (const [code, names] of Object.entries(CURRENCY_NAMES)) {
+    if (normalizeFaName(names.fa) === norm
+      || names.en.toLowerCase() === nq) {
+      return { code, unit: 'CODE' };
+    }
+  }
+  const upper = nq.toUpperCase().replace(/[^A-Z]/g, '');
   if (/^[A-Z]{3}$/.test(upper)) {
     // A bare ISO code resolves even if it is not in CURRENCY_NAMES:
     // er-api lists 160+ currencies and the live check decides.
     return { code: upper, unit: 'CODE' };
-  }
-  const norm = normalizeFaName(q);
-  if (FA_NAME_ALIASES[norm]) {
-    return { code: FA_NAME_ALIASES[norm], unit: norm === 'تومان' ? 'TOMAN' : 'CODE' };
-  }
-  for (const [code, names] of Object.entries(CURRENCY_NAMES)) {
-    if (normalizeFaName(names.fa) === norm
-      || names.en.toLowerCase() === q.toLowerCase()) {
-      return { code, unit: 'CODE' };
-    }
   }
   return null;
 }
@@ -211,4 +265,4 @@ async function getCurrencyRate(query, fetchImpl = fetch, opts = {}) {
   };
 }
 
-module.exports = { getCurrencyRate, resolveCurrency, CURRENCY_NAMES };
+module.exports = { getCurrencyRate, resolveCurrency, CURRENCY_NAMES, EN_NAME_ALIASES, SYMBOL_ALIASES };

@@ -379,10 +379,74 @@ async function mediaToolsAvailable() {
   };
 }
 
+// --- GIF / sticker (v5) ----------------------------------------------------
+// Same proven recipe as server.js makeGif: photo -> 3 s GIF, video ->
+// trimmed to 10 s max (said plainly), ffmpeg palettegen + paletteuse.
+// Optional Persian text overlay via renderPersianPng.
+async function makeGif(inFile, outFile, text, isVideo, videoDurationSec) {
+  const e = needFile(inFile); if (e) return { ok: false, error: e };
+  if (!which('ffmpeg')) return { ok: false, error: 'ffmpeg نصب نیست؛ ساخت گیف ممکن نیست.' };
+  const receipt = createReceipt('gif');
+  receipt.markTool('ffmpeg-gif');
+  const trimmed = !!(isVideo && videoDurationSec > 10);
+  const inputArgs = isVideo ? ['-ss', '0', '-t', '10', '-i', inFile] : ['-loop', '1', '-t', '3', '-i', inFile];
+  let args = [...inputArgs, '-vf', 'fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse', '-y', outFile];
+  let textApplied = false;
+  let textPng = null;
+  if (text) {
+    textPng = path.join(os.tmpdir(), `mini-hermes-gif-text-${Date.now()}.png`);
+    if (renderPersianPng(text, textPng, 40)) {
+      textApplied = true;
+      args = [...inputArgs, '-i', textPng, '-filter_complex', '[0:v]fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse[g];[g][1:v]overlay=(W-w)/2:H-h-10[out]', '-map', '[out]', '-y', outFile];
+    }
+  }
+  const r = await run('ffmpeg', args, 60000);
+  if (textPng) { try { fs.unlinkSync(textPng); } catch { /* ignore */ } }
+  if (r.err) return { ok: false, error: `ساخت گیف نشد: ${r.stderr.trim().slice(0, 300)}` };
+  try {
+    const v = await verifyFile(outFile);
+    receipt.finish(outFile);
+    return { ok: true, out: outFile, verified: v, trimmed, textApplied, receipt };
+  } catch (err) { return { ok: false, error: err.message }; }
+}
+
+// --- Sprite slicing for game graphics (v5) ---------------------------------
+// Slice one image into a cols x rows grid of tiles with Pillow.
+// Returns the tile files on disk (verified), for spritesheets.
+async function sliceImage(inFile, outPrefix, cols, rows) {
+  const e = needFile(inFile); if (e) return { ok: false, error: e };
+  const c = Math.min(8, Math.max(1, Number(cols) || 2));
+  const rws = Math.min(8, Math.max(1, Number(rows) || 2));
+  const script = `
+from PIL import Image
+im = Image.open(${JSON.stringify(inFile)}).convert('RGB')
+W, H = im.size
+cw, ch = W // ${c}, H // ${rws}
+import os
+for ri in range(${rws}):
+    for ci in range(${c}):
+        tile = im.crop((ci * cw, ri * ch, (ci + 1) * cw, (ri + 1) * ch))
+        tile.save(${JSON.stringify(outPrefix)} + f"-{ri}-{ci}.png")
+print('tiles ok')
+`;
+  const r = pillowScript(script);
+  if (r.status !== 0) return { ok: false, error: `برش اسپرایت نشد: ${(r.stderr || '').trim().slice(0, 300)}` };
+  const files = [];
+  for (let ri = 0; ri < rws; ri++) {
+    for (let ci = 0; ci < c; ci++) {
+      const f = `${outPrefix}-${ri}-${ci}.png`;
+      if (!fs.existsSync(f)) return { ok: false, error: `تایل ${ri}-${ci} ساخته نشد.` };
+      files.push(f);
+    }
+  }
+  return { ok: true, tiles: files, cols: c, rows: rws };
+}
+
 module.exports = {
   probe, trimVideo, cropVideo, resizeVideo, compressVideo, speedVideo,
   joinClips, extractSubtitles, grabFrame, watermarkVideo, burnTextVideo,
   gradeVideo, GRADES, verticalVideo, slideshow, transitionJoin,
   collage, quoteCard, ytdlpAvailable, downloadMedia, ytdlpInfo,
   generateImage, mediaToolsAvailable, renderPersianPng,
+  makeGif, sliceImage,
 };

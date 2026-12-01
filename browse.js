@@ -40,12 +40,15 @@
 //
 // MOCK DRIVER: BROWSER_DRIVER=mock uses an in-memory fake (canned
 // page + 1x1 PNG screenshot) so the test suite can exercise the
-// session flow without a real browser.
+// session flow without a real browser. v5: only when
+// MINI_HERMES_TEST_MOCKS=1 is also set (see mocks.js); otherwise
+// the mock is ignored and the real browser path runs.
 'use strict';
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const mocks = require('./mocks'); // v5: mock driver gated behind MINI_HERMES_TEST_MOCKS=1
 
 const SESSIONS_FILE = process.env.BROWSER_SESSIONS_FILE
   || path.join(__dirname, 'browser-sessions.local.json');
@@ -64,7 +67,7 @@ function sleep(ms) {
 // it into ~/.mini-hermes-tools/node_modules (or the repo's own
 // node_modules when installed there by hand).
 function loadPlaywright() {
-  if (process.env.BROWSER_DRIVER === 'mock') return { mock: true };
+  if (mocks.mockOn('BROWSER_DRIVER', 'mock')) return { mock: true };
   const candidates = [
     path.join(__dirname, 'node_modules', 'playwright'),
     path.join(os.homedir(), '.mini-hermes-tools', 'node_modules', 'playwright'),
@@ -93,7 +96,7 @@ function browserPaths() {
 }
 
 function isBrowserAvailable() {
-  if (process.env.BROWSER_DRIVER === 'mock') return { available: true, driver: 'mock' };
+  if (mocks.mockOn('BROWSER_DRIVER', 'mock')) return { available: true, driver: 'mock' };
   const pw = loadPlaywright();
   if (!pw) return { available: false, reason: 'Playwright نصب نیست. با scripts/install-browser.sh نصبش کن.' };
   if (!browserPaths().hasShell()) {
@@ -109,10 +112,14 @@ const MOCK_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 function mockPage(url) {
   const u = String(url || 'https://example.com');
   const challenge = /challenge\.test|cloudflare\.test/.test(u);
+  const html = challenge
+    ? '<html><head><title>Just a moment...</title></head><body><h1>Please verify you are human</h1><p>Cloudflare challenge</p></body></html>'
+    : `<html><head><title>Mock Page</title></head><body><h1>Mock Page</h1><p>Mock page text for ${u}</p><p>Price: 12345</p><form><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign up</button></form></body></html>`;
   return {
     url: u,
     title: challenge ? 'Just a moment...' : 'Mock Page',
     text: challenge ? 'Please verify you are human' : `Mock page text for ${u}\nPrice: 12345\nHello world`,
+    html,
     blocked: challenge,
     blockKind: challenge ? 'captcha' : null,
     screenshot: Buffer.from(MOCK_PNG_B64, 'base64'),
@@ -207,10 +214,10 @@ async function humanPause() {
 async function openPage(url, opts = {}) {
   const target = String(url || '').trim();
   if (!target) return { ok: false, error: 'آدرس را بگو.' };
-  if (process.env.BROWSER_DRIVER === 'mock') {
+  if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
     const m = mockPage(target);
     if (m.blocked) return { ok: false, blocked: true, kind: m.blockKind, error: 'صفحه چالش امنیتی نشان می‌دهد.', title: m.title, url: m.url };
-    return { ok: true, title: m.title, url: m.url, text: m.text, screenshot: opts.screenshot ? m.screenshot : undefined };
+    return { ok: true, title: m.title, url: m.url, text: m.text, html: opts.html ? m.html : undefined, screenshot: opts.screenshot ? m.screenshot : undefined };
   }
   const avail = isBrowserAvailable();
   if (!avail.available) return { ok: false, error: avail.reason };
@@ -233,6 +240,10 @@ async function openPage(url, opts = {}) {
       return { ok: false, blocked: true, kind, error: 'صفحه چالش امنیتی نشان می‌دهد؛ نمی‌توانم رد شوم.', title, url: page.url() };
     }
     const out = { ok: true, title, url: page.url(), text };
+    // opts.html: also return the raw HTML (knowledge.js parsers for
+    // SID / Magiran / Civilica / Varzesh3 / Transfermarkt need hrefs,
+    // which innerText does not carry).
+    if (opts.html) out.html = await page.content().catch(() => '');
     if (opts.screenshot) out.screenshot = await page.screenshot({ type: 'png' }).catch(() => undefined);
     return out;
   } catch (err) {
@@ -259,7 +270,7 @@ function createBrowserSession(userId, chatId) {
   };
 
   async function ensurePage(url) {
-    if (process.env.BROWSER_DRIVER === 'mock') {
+    if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
       const m = mockPage(url);
       state.url = m.url; state.title = m.title;
       return m;
@@ -279,7 +290,7 @@ function createBrowserSession(userId, chatId) {
   }
 
   async function snapshot() {
-    if (process.env.BROWSER_DRIVER === 'mock') {
+    if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
       const m = mockPage(state.url);
       return { title: m.title, url: m.url, text: m.text, screenshot: m.screenshot, blocked: m.blocked, kind: m.blockKind };
     }
@@ -315,7 +326,7 @@ function createBrowserSession(userId, chatId) {
 
   async function act(instruction) {
     const text = String(instruction || '').trim();
-    if (process.env.BROWSER_DRIVER === 'mock') {
+    if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
       const m = mockPage(state.url);
       state.steps += 1;
       state.lastAction = `انجام شد: ${text}`;
@@ -402,7 +413,7 @@ function createBrowserSession(userId, chatId) {
     // Persist the current context's storage state (cookies + local
     // storage) under the site key. Called after a successful login.
     async persistSession() {
-      if (process.env.BROWSER_DRIVER === 'mock') {
+      if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
         saveSession(state.site || 'mock.test', { cookies: [{ name: 'mock', value: '1' }], origins: [] });
         return true;
       }
@@ -415,7 +426,7 @@ function createBrowserSession(userId, chatId) {
       const site = siteKey(url);
       const saved = loadSession(site);
       if (!saved) return false;
-      if (process.env.BROWSER_DRIVER === 'mock') return true;
+      if (mocks.mockOn('BROWSER_DRIVER', 'mock')) return true;
       const avail = isBrowserAvailable();
       if (!avail.available) return false;
       const pw = loadPlaywright();
@@ -444,7 +455,7 @@ function createBrowserSession(userId, chatId) {
 async function loginWith(session, loginUrl, username, password, opts = {}) {
   const opened = await session.open(loginUrl);
   if (!opened.ok) return opened;
-  if (process.env.BROWSER_DRIVER === 'mock') {
+  if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
     if (/captcha\.test/.test(loginUrl)) {
       return { ok: false, need: 'captcha', error: 'صفحه چالش امنیتی نشان می‌دهد.', screenshot: opened.screenshot, url: opened.url };
     }
@@ -491,6 +502,113 @@ async function loginWith(session, loginUrl, username, password, opts = {}) {
   }
 }
 
+// --- Signup flow (v5) ------------------------------------------------------
+// signupWith() fills a signup form the same way loginWith() fills a
+// login form, then applies the SAME challenge-stop rules: captcha /
+// Cloudflare challenge, OTP/code field, phone field, payment demand
+// all stop with { ok:false, need } — a code is NEVER invented, a
+// captcha is NEVER solved. The session is persisted ONLY on a
+// verified success (form gone AND url changed or an account/logout
+// element present).
+//
+// Credentials come from the caller (the user, in chat, at the time)
+// and are NEVER stored, logged, or echoed. The password MUST be
+// supplied by the user — the bot never invents one (account-creation
+// skill rule). The approved second identity is the caller's job, not
+// this function's: it fills whatever fields it is given, nothing more.
+async function signupWith(session, signupUrl, fields, opts = {}) {
+  const f = fields || {};
+  if (!f.email || !String(f.email).includes('@')) {
+    return { ok: false, error: 'برای ثبت‌نام ایمیل لازم است.' };
+  }
+  if (!f.password) {
+    return { ok: false, error: 'رمز را خودت باید بدهی؛ من رمز نمی‌سازم.' };
+  }
+  const opened = await session.open(signupUrl);
+  if (!opened.ok) return opened;
+  if (mocks.mockOn('BROWSER_DRIVER', 'mock')) {
+    if (/captcha\.test|cloudflare\.test/.test(signupUrl)) {
+      return { ok: false, need: 'captcha', error: 'صفحه چالش امنیتی نشان می‌دهد.', screenshot: opened.screenshot, url: opened.url };
+    }
+    if (/code\.test/.test(signupUrl)) {
+      return { ok: false, need: 'code', error: 'سایت کد تایید می‌خواهد (پیامک/ایمیل).', screenshot: opened.screenshot, url: opened.url };
+    }
+    await session.persistSession();
+    return { ok: true, url: opened.url, title: opened.title, screenshot: opened.screenshot, action: 'ثبت‌نام انجام شد (نشست ذخیره شد)' };
+  }
+  const page = session._page ? session._page() : null;
+  if (!page) return { ok: false, error: 'مرورگر باز نیست.' };
+  try {
+    const nameSel = 'input[name*=name], input[autocomplete=name], input[name*=fullname]';
+    const emailSel = 'input[type=email], input[name*=email]';
+    const userSel = 'input[name*=user], input[name*=login]';
+    const passSel = 'input[type=password]';
+    const email = await page.$(emailSel);
+    const passes = await page.$$(passSel);
+    if (!email || !passes.length) {
+      return { ok: false, need: 'manual', error: 'فرم ثبت‌نام پیدا نشد؛ صفحه فرق می‌کند.', screenshot: await page.screenshot({ type: 'png' }).catch(() => null), url: page.url() };
+    }
+    await humanPause();
+    if (f.name) {
+      const nameEl = await page.$(nameSel);
+      if (nameEl) { await nameEl.click(); await nameEl.type(String(f.name), { delay: 40 }); }
+    }
+    if (f.username) {
+      const userEl = await page.$(userSel);
+      if (userEl) { await userEl.click(); await userEl.type(String(f.username), { delay: 40 }); }
+    }
+    await email.click();
+    await email.type(String(f.email), { delay: 40 });
+    await passes[0].click();
+    await passes[0].type(String(f.password), { delay: 40 });
+    if (passes[1]) { // confirm-password field
+      await passes[1].click();
+      await passes[1].type(String(f.password), { delay: 40 });
+    }
+    // Terms checkbox, if present and unchecked.
+    const terms = await page.$('input[type=checkbox][name*=term], input[type=checkbox][name*=agree]').catch(() => null);
+    if (terms) {
+      const checked = await terms.isChecked().catch(() => true);
+      if (!checked) await terms.check().catch(() => {});
+    }
+    await humanPause();
+    const submit = await page.$('button[type=submit], input[type=submit]');
+    if (submit) await submit.click();
+    else await page.keyboard.press('Enter');
+    await sleep(2500);
+    const snap = await session.snapshot();
+    if (snap.blocked) {
+      return { ok: false, need: snap.kind === 'captcha' ? 'captcha' : 'challenge', error: 'صفحه چالش امنیتی نشان می‌دهد.', screenshot: snap.screenshot, url: snap.url };
+    }
+    const body = (snap.text || '').toLowerCase();
+    const codeField = await page.$('input[name*=code], input[name*=otp], input[inputmode=numeric]').catch(() => null);
+    if (codeField || /verification code|enter the code|کد تایید|کد پیامک|verify your email/i.test(snap.text || '')) {
+      return { ok: false, need: 'code', error: 'سایت کد تایید می‌خواهد (پیامک/ایمیل)؛ کد را خودت باید وارد کنی.', screenshot: snap.screenshot, url: snap.url };
+    }
+    if (/phone number|شماره موبایل|enter your phone/i.test(snap.text || '')) {
+      return { ok: false, need: 'phone', error: 'سایت شماره موبایل می‌خواهد؛ این مرحله را خودت باید انجام بدهی.', screenshot: snap.screenshot, url: snap.url };
+    }
+    if (/payment|card number|شماره کارت|پرداخت/i.test(snap.text || '')) {
+      return { ok: false, need: 'payment', error: 'سایت پرداخت می‌خواهد؛ بدون تایید تو پرداخت نمی‌کنم.', screenshot: snap.screenshot, url: snap.url };
+    }
+    const stillSignup = await page.$(passSel).catch(() => null);
+    if (stillSignup) {
+      const taken = /already (registered|exists|taken)|username.*taken|email.*(taken|registered)|قبلاً ثبت|وجود دارد/i.test(snap.text || '');
+      return {
+        ok: false, need: 'manual',
+        error: taken
+          ? 'ثبت‌نام انجام نشد؛ این ایمیل یا نام کاربری قبلاً ثبت شده است.'
+          : 'ثبت‌نام انجام نشد؛ فرم ثبت‌نام هنوز هست.',
+        screenshot: snap.screenshot, url: snap.url,
+      };
+    }
+    await session.persistSession();
+    return { ok: true, url: snap.url, title: snap.title, screenshot: snap.screenshot, action: 'ثبت‌نام انجام شد (نشست ذخیره شد)' };
+  } catch (err) {
+    return { ok: false, error: `ثبت‌نام نشد: ${err.message}` };
+  }
+}
+
 // --- Purchase gate ---------------------------------------------------------
 // The bot PREPARES a purchase but never buys alone. purchase() refuses
 // unless the caller passes { confirmed: true } — server.js only passes
@@ -526,6 +644,7 @@ module.exports = {
   clearSession,
   siteKey,
   loginWith,
+  signupWith,
   requestPurchase,
   isAbuseRequest,
   CHALLENGE_RE,

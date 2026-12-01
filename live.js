@@ -27,6 +27,16 @@
 //   Columns: [open, low, high, close, change, change%, greg-date, jalali-date].
 //   The bot reports the latest CLOSE ("پایانی") + its date, never a
 //   live tick it did not fetch.
+// - Gold price (18k gold per gram, IRR): the same TGJU summary API.
+//   Probed from the build VM 2026-12-01: the working key is `geram18`
+//   (NOT `price_geram18` — HTTP 500); latest close 257,853,000 ریال
+//   = 25,785,300 تومان per gram, 1405/09/09. The Emami-coin keys
+//   (`price_sekkeh`, `sekkeh`, `sekke`, `sekke_emami`,
+//   `price_sekkeh_emami`, `sekke_bahar`, `bahar`) ALL return HTTP 500
+//   from this VM, so getGoldPrice reports the gram price and says
+//   plainly that the coin price did not answer — never a guessed
+//   number. (Half/quarter/gram coins DO answer: `nim`, `rob`,
+//   `gerami` — not wired, the user asked for gram + Emami coin.)
 // - News: the same web search, with a news-flavoured query.
 //
 // Every function takes an injectable fetch (default: global fetch) and
@@ -40,6 +50,12 @@ const DEFAULT_TIMEOUT_MS = 15000;
 
 const DDG_HTML_BASE = process.env.LIVE_DDG_BASE || 'https://html.duckduckgo.com';
 const DDG_LITE_BASE = process.env.LIVE_DDG_LITE_BASE || 'https://lite.duckduckgo.com';
+// v5: Bing RSS fallback. Probed 2026-12-01 from this VM: DDG HTML and Lite
+// BOTH return HTTP 202 with zero results (bot-check) — web search was dead
+// at the source level, which is why the bot answered "I don't know".
+// Bing HTML returns real results (b_algo) and /search?format=rss returns
+// clean RSS with real <link> URLs — no scraping of redirect links needed.
+const BING_RSS_BASE = process.env.LIVE_BING_BASE || 'https://www.bing.com';
 const GEO_BASE = process.env.LIVE_GEOCODING_BASE || 'https://geocoding-api.open-meteo.com';
 const METEO_BASE = process.env.LIVE_OPENMETEO_BASE || 'https://api.open-meteo.com';
 const TGJU_BASE = process.env.LIVE_TGJU_BASE || 'https://api.tgju.org';
@@ -131,8 +147,27 @@ function parseDdgHtml(html) {
   return out;
 }
 
-// Web search. Primary: DDG html; empty/broken -> DDG Lite. Both failing
-// -> { ok:false } with the reason; the caller reports it, never invents.
+// Web search. Primary: DDG html; empty/broken -> DDG Lite; both failing
+// -> Bing RSS (verified live 2026-12-01: DDG returns 202 with zero results
+// from datacentre IPs). All three failing -> { ok:false } with the reason;
+// the caller reports it, never invents.
+function parseBingRss(xml) {
+  const out = [];
+  const items = String(xml || '').match(/<item>[\s\S]*?<\/item>/gi) || [];
+  for (const it of items) {
+    const t = it.match(/<title>([\s\S]*?)<\/title>/i);
+    const l = it.match(/<link>([\s\S]*?)<\/link>/i);
+    const d = it.match(/<description>([\s\S]*?)<\/description>/i);
+    if (!t || !l) continue;
+    const title = stripTags(t[1]);
+    const url = stripTags(l[1]);
+    if (!title || !url || !/^https?:\/\//.test(url)) continue;
+    out.push({ title, url, snippet: d ? stripTags(d[1]) : '' });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 async function searchWeb(query, fetchImpl = fetch, opts = {}) {
   const q = String(query || '').trim();
   if (!q) return { ok: false, error: 'جست‌وجو خالی است.', source: 'DuckDuckGo' };
@@ -147,10 +182,15 @@ async function searchWeb(query, fetchImpl = fetch, opts = {}) {
     const results = parseDdgLite(liteRes.text);
     if (results.length) return { ok: true, results, source: 'DuckDuckGo Lite' };
   }
-  const reason = (liteRes && liteRes.status)
-    ? `جست‌وجو جواب نداد (HTTP ${liteRes.status})`
+  const bingRes = await fetchText(`${BING_RSS_BASE}/search?format=rss&q=${enc}`, fetchImpl, opts.timeoutMs);
+  if (bingRes.ok) {
+    const results = parseBingRss(bingRes.text);
+    if (results.length) return { ok: true, results, source: 'Bing' };
+  }
+  const reason = (bingRes && bingRes.status)
+    ? `جست‌وجو جواب نداد (HTTP ${bingRes.status})`
     : 'جست‌وجو جواب نداد (ارتباط برقرار نشد)';
-  return { ok: false, error: reason, source: 'DuckDuckGo' };
+  return { ok: false, error: reason, source: 'DuckDuckGo + Bing' };
 }
 
 // News = web search with a news-flavoured query; the caller adds the
@@ -239,6 +279,14 @@ const FA_CITY_ALIASES = {};
 for (const [fa, en] of FA_CITY_ALIASES_RAW) {
   const key = normalizeFaName(fa);
   if (key && !FA_CITY_ALIASES[key]) FA_CITY_ALIASES[key] = en;
+}
+
+// Reverse lookup: lowercased Latin spelling -> canonical Persian
+// name, so 'Karaj', 'karaj' and 'KARAJ' all resolve to «کرج».
+const LATIN_CITY_ALIASES = {};
+for (const [fa, en] of FA_CITY_ALIASES_RAW) {
+  const key = String(en).trim().toLowerCase();
+  if (key && !LATIN_CITY_ALIASES[key]) LATIN_CITY_ALIASES[key] = fa;
 }
 
 // Resolve a place name to coordinates through the chain:
@@ -397,24 +445,93 @@ async function getDollarPrice(fetchImpl = fetch, opts = {}) {
   };
 }
 
+// Gold price (18k gold per gram, Tehran market) from TGJU's public
+// summary API — same pattern as getDollarPrice: daily history table,
+// first row is the latest day, report the latest CLOSE + its date.
+// The working key is `geram18` (`price_geram18` returns HTTP 500).
+// The Emami coin is attempted with TGJU's `sekke` key; every coin key
+// probed 2026-12-01 returned HTTP 500 from this VM, so when it does
+// not answer the field is omitted and `sekkehError` says so plainly —
+// the gram price is still returned, never a guessed coin price.
+async function getGoldPrice(fetchImpl = fetch, opts = {}) {
+  const num = (s) => Number(String(s || '').replace(/,/g, '').replace(/<[^>]+>/g, ''));
+  const gram = await fetchJson(
+    `${TGJU_BASE}/v1/market/indicator/summary-table-data/geram18`,
+    fetchImpl, opts.timeoutMs,
+  );
+  if (!gram.ok || !gram.json.data || !gram.json.data.length) {
+    return { ok: false, error: 'قیمت طلا از منبع خوانده نشد.', source: 'TGJU' };
+  }
+  const row = gram.json.data[0];
+  const close = num(row[3]);
+  if (!Number.isFinite(close) || close <= 0) {
+    return { ok: false, error: 'قیمت طلا از منبع خوانده نشد.', source: 'TGJU' };
+  }
+  const out = {
+    ok: true,
+    source: 'TGJU',
+    gram18Rial: close,
+    gram18Toman: Math.round(close / 10),
+    openRial: num(row[0]), lowRial: num(row[1]), highRial: num(row[2]),
+    changeRial: num(row[4]),
+    changePct: stripTags(row[5]),
+    dateGregorian: row[6],
+    dateJalali: row[7],
+  };
+  const sek = await fetchJson(
+    `${TGJU_BASE}/v1/market/indicator/summary-table-data/sekke`,
+    fetchImpl, opts.timeoutMs,
+  );
+  if (sek.ok && sek.json.data && sek.json.data.length) {
+    const sClose = num(sek.json.data[0][3]);
+    if (Number.isFinite(sClose) && sClose > 0) {
+      out.sekkehRial = sClose;
+      out.sekkehToman = Math.round(sClose / 10);
+    }
+  }
+  if (out.sekkehToman === undefined) {
+    out.sekkehError = 'قیمت سکه امامی از منبع خوانده نشد.';
+  }
+  return out;
+}
+
 // --- Intent detection: what live tool (if any) does this question need? --
 
 const DOLLAR_RE = /دلار|نرخ ارز|قیمت ارز|usd|\b dollar\b/i;
+const GOLD_RE = /طلا|سکه|گرم طلا|قیمت طلا/;
 const WEATHER_RE = /هوا|آب و هوا|دما|باران|برف|هوای/;
 const NEWS_RE = /اخبار|خبر/;
 const LIVE_HINT_RE = /امروز|الان|جدید|آخرین|تازه|قیمت|چنده|چقدره|2026|۲۰۲۶|2025|۲۰۲۵/;
 
+// City-name normalisation (v4.1): trim, collapse internal whitespace,
+// lowercase Latin input, and map a known Latin spelling back to its
+// canonical Persian name — so 'Karaj', 'karaj', 'KARAJ' and ' کرج '
+// all resolve to «کرج». Persian names pass through unchanged apart
+// from whitespace cleanup; unknown Latin names come back lowercased.
+function normalizeCityName(text) {
+  const t = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!t) return '';
+  const latin = t.toLowerCase();
+  return LATIN_CITY_ALIASES[latin] || latin;
+}
+
 // A city name after "هوای" / "آب و هوای" / "هوا در" — "هوای تهران",
-// "آب و هوای امروز تهران", "هوای مشهد چطوره؟".
+// "آب و هوای امروز تهران", "هوای مشهد چطوره؟", "هوای Karaj".
+// Persian behaviour is unchanged; the result is normalised so Latin
+// spellings in any case resolve to the same city as the Persian name.
 function extractCity(text) {
   const t = String(text || '');
   const m = t.match(/(?:آب و هوای|هوای|هوا در|هوا)\s+(?:امروز\s+)?([آ-ی\u200C\s]{2,30}?)(?:\s+(?:چطوره|چگونه|چند|امروز|فردا|هست|است|؟|\?|$))/);
-  if (m) return m[1].trim();
+  if (m) return normalizeCityName(m[1]);
   const m2 = t.match(/(?:آب و هوای|هوای)\s+([آ-ی\u200C]+)/);
-  return m2 ? m2[1].trim() : '';
+  if (m2) return normalizeCityName(m2[1]);
+  const m3 = t.match(/(?:آب و هوای|هوای|هوا در|هوا)\s+(?:امروز\s+)?([A-Za-z][A-Za-z\s\-']{1,29}?)(?:\s+(?:چطوره|چگونه|چند|امروز|فردا|هست|است|؟|\?|$))/i);
+  if (m3) return normalizeCityName(m3[1]);
+  const m4 = t.match(/(?:آب و هوای|هوای)\s+([A-Za-z][A-Za-z\s\-']+)/i);
+  return m4 ? normalizeCityName(m4[1]) : '';
 }
 
-// Returns { kind: 'dollar' } | { kind: 'weather', city } |
+// Returns { kind: 'dollar' } | { kind: 'gold' } | { kind: 'weather', city } |
 // { kind: 'search', query } | { kind: 'news', topic } | null.
 // Conservative on purpose: only questions with a live marker go to
 // search; everything else stays a plain chat question.
@@ -422,6 +539,9 @@ function classifyLiveIntent(text) {
   const t = String(text || '').trim();
   if (!t) return null;
   if (DOLLAR_RE.test(t)) return { kind: 'dollar' };
+  // Gold BEFORE the generic search branch: «طلا چنده» contains
+  // «قیمت»/«چنده», which would otherwise fall through to search.
+  if (GOLD_RE.test(t)) return { kind: 'gold' };
   if (WEATHER_RE.test(t)) {
     const city = extractCity(t);
     if (city) return { kind: 'weather', city };
@@ -468,6 +588,7 @@ module.exports = {
   searchNews,
   parseDdgLite,
   parseDdgHtml,
+  parseBingRss,
   unwrapDdgLink,
   getWeather,
   geocodePlace,
@@ -476,7 +597,9 @@ module.exports = {
   fetchJson,
   wmoFa,
   getDollarPrice,
+  getGoldPrice,
   classifyLiveIntent,
   extractCity,
+  normalizeCityName,
   searchPlaces,
 };

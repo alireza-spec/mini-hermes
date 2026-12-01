@@ -16,6 +16,7 @@ const TMP = os.tmpdir();
 const stamp = Date.now();
 process.env.WATCHLIST_FILE = path.join(TMP, `mini-hermes-v4-skills-watchlist-${stamp}.json`);
 process.env.SCHEDULES_FILE = path.join(TMP, `mini-hermes-v4-skills-schedules-${stamp}.json`);
+process.env.MINI_HERMES_TEST_MOCKS = '1'; // v5: mock gate flag
 process.env.STREAM_MOCK = '1';
 process.env.BROWSER_DRIVER = 'mock';
 
@@ -87,7 +88,10 @@ fs.mkdirSync(CTX.outDir, { recursive: true });
     list.skills.filter((s) => s.status === 'missing').every((s) => s.note && s.note.length > 20 && !s.module && !s.fn));
 
   // --- 2. Honest MISSING (never a fake success) ---------------------------
-  for (const name of ['instagram', 'subtitle-creation', 'telegram-messaging', 'email', 'cloudflare', 'translation-general', 'telegram-streaming-userbot', 'find-persian-subtitles']) {
+  // v5: telegram-messaging, translation-general,
+  // telegram-streaming-userbot and find-persian-subtitles are WIRED
+  // now (see test-v5-skills.js) — they no longer belong in this list.
+  for (const name of ['instagram', 'subtitle-creation', 'email', 'cloudflare']) {
     const r = await skills.runSkill(name, {}, CTX);
     check(`missing: runSkill('${name}') is honest (ok:false, missing:true)`,
       r.ok === false && r.missing === true && typeof r.error === 'string' && r.error.includes('وصل نشده'),

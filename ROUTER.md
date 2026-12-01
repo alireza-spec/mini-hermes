@@ -1,10 +1,17 @@
 # Router — FreeLLMAPI-style fallback chain (NEXT STEP, not built yet)
 
-## Current state
+## Current state (v5, 2026-12-01)
 
-The bot (`server.js`) calls Gemini directly: `gemini-3.5-flash-lite` through
-the OpenAI-compatible Gemini endpoint, with key rotation (`GEMINI_API_KEY` →
-`GEMINI_API_KEY_2` on 401/402/403/429). That is the whole model layer today.
+The bot (`server.js`) calls Gemini directly through the
+OpenAI-compatible Gemini endpoint, with key rotation
+(`GEMINI_API_KEY` → `GEMINI_API_KEY_2` on 401/402/403/429).
+v5 adds a **startup model probe**: candidates in strength order
+(gemini-3.8-flash → 3.7 → 3.6 → 3.5 → 3-flash-preview → lite),
+first HTTP 200 with real choices becomes the primary; 404
+blacklists a model for the boot, 429/503 retried once, re-probe
+every 6 h and after an exhausted AI call; each call has a 45 s
+first-byte timeout per lane. That is the whole model layer today —
+there is no separate router process yet.
 
 ## The design to build next
 

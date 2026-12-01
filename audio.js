@@ -18,6 +18,7 @@ const { execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { verifyFile, createReceipt } = require('./work');
+const mocks = require('./mocks'); // v5: Demucs mock gated behind MINI_HERMES_TEST_MOCKS=1
 
 function run(cmd, args, timeoutMs) {
   return new Promise((resolve) => {
@@ -175,7 +176,7 @@ async function convertAudio(inFile, outFile) {
 // refuses plainly — never a fake "isolated" file. The caller may pass
 // a mock runner (tests) via DEMUCS_MOCK=1.
 async function demucsAvailable() {
-  if (process.env.DEMUUCS_MOCK === '1' || process.env.DEMUCS_MOCK === '1') return { available: true, driver: 'mock' };
+  if (mocks.mockOn('DEMUCS_MOCK') || mocks.mockOn('DEMUUCS_MOCK')) return { available: true, driver: 'mock' };
   const r = await run('python3', ['-c', 'import demucs; print(demucs.__version__)']);
   if (r.err) return { available: false, reason: 'Demucs نصب نیست. با setup-media-tools.sh نصبش کن (pip install demucs).' };
   return { available: true, version: r.stdout.trim() };
@@ -185,7 +186,7 @@ async function isolateVocals(inFile, outDir, opts = {}) {
   const receipt = createReceipt('audio-isolate');
   receipt.markTool('demucs');
   if (!fs.existsSync(inFile)) return { ok: false, error: `فایل پیدا نشد: ${inFile}` };
-  if (process.env.DEMUCS_MOCK === '1' || opts.mock) {
+  if (mocks.mockOn('DEMUCS_MOCK') || opts.mock) {
     // Mocked separator (tests): produce a real small wav via ffmpeg
     // so the verify step exercises the real path.
     const stem = path.join(outDir, 'vocals.wav');

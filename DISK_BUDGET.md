@@ -1,10 +1,15 @@
-# Mini-Hermes disk budget — v3 (completeness ordered over the old budget)
+# Mini-Hermes disk budget — v5 (completeness ordered over the old budget)
 
 The Altare box died because its disk filled up (~51 GB used of a 40 GB limit,
 about 9 GB of it the `~/.hermes` memory directory plus media tools and film
 files). This repo is built so that cannot happen again.
 
-## v3 totals (honest, measured where possible)
+## v5 totals (honest, measured where possible)
+
+v5 changes vs v3: the startup model probe and the Bing RSS search fallback
+need no disk at all (a few KB of code); `ai.js` (skills AI helper) is a few
+KB; the 261 MB `.demucs-probe` pip junk from the v3 probe was deleted from
+the tree in v5. The totals below are unchanged from v3.
 
 The v3 completeness order supersedes the old "~1 GB max for all tools"
 budget: the features the user ordered need the tools installed. New

@@ -84,4 +84,97 @@ function createReceipt(label) {
   };
 }
 
-module.exports = { createReceipt, verifyFile, countLines, countChangedBlocks };
+module.exports = { createReceipt, verifyFile, countLines, countChangedBlocks, flagUnverifiedClaims, askedForFileAction };
+
+// ------------------------------------------------------------------
+// flagUnverifiedClaims(text, toolsUsed, askedForFile) — v5 anti-fake
+// gap: the receipt rule above covers file-producing MODULES, but a
+// free-text AI answer can still claim it did a file task while no
+// tool ran at all (the model has no tools in a plain chat turn).
+//
+// Conservative by design — it flags ONLY when all three hold:
+//   1. the answer contains a STRONG completion claim about a file or
+//      action («ساختم»، «ذخیره شد»، «انجام شد»، «فرستادم»، ...),
+//   2. NO real tool ran during this turn (toolsUsed is empty), and
+//   3. the user's message actually asked for a file/task action
+//      (askedForFile — computed by the caller via askedForFileAction).
+// Pure chat never flags: no file request, no flag. A claim after a
+// real tool run never flags either. When it flags, it appends ONE
+// honest line to the answer — it never rewrites the model's text.
+// Returns the (possibly flagged) text, unchanged when clean.
+// ------------------------------------------------------------------
+const COMPLETION_CLAIM_RES = [
+  /ساخته شد/,
+  /ساختم/,
+  /ذخیره شد/,
+  /ذخیره کردم/,
+  /انجام شد/,
+  /انجامش دادم/,
+  /انجام دادم/,
+  /فرستادم/,
+  /ارسال شد/,
+  /ارسال کردم/,
+  /آماده شد/,
+  /تمام شد/,
+  /تموم شد/,
+  /درست شد/,
+  /درستش کردم/,
+  /نوشته شد/,
+  /نوشتم/,
+  /آپلود شد/,
+  /دانلود شد/,
+  /تبدیل شد/,
+  /تبدیل کردم/,
+  /اصلاح شد/,
+  /اصلاح کردم/,
+  /به‌روز شد/,
+  /ویرایش شد/,
+  /\b(created|saved|sent|uploaded|finished|fixed|converted|downloaded)\b/i,
+  /\bthe file is ready\b/i,
+];
+
+const UNVERIFIED_NOTE = '⚠️ توجه: در این جواب هیچ ابزاری اجرا نشد، پس ادعای انجام کار بالا تایید نشده است — چیزی روی دیسک ساخته یا بررسی نشده است.';
+
+// askedForFileAction(userText) — did the user ask for a file/task
+// ACTION (build / save / send / convert / fix a file, game, site,
+// document, subtitle...)? Deliberately narrow: pure-AI asks
+// (translate this text, summarise, explain, analyse) are NOT file
+// actions — the model doing them needs no tool and must never flag.
+const FILE_ACTION_RES = [
+  /بساز/,
+  /درست کن/,
+  /ذخیره کن/,
+  /بفرست/,
+  /ارسال کن/,
+  /دانلود کن/,
+  /تبدیل کن/,
+  /اصلاح کن/,
+  /تصحیح کن/,
+  /ویرایش کن/,
+  /آپلود کن/,
+  /فایل بساز/,
+  /سند بساز/,
+  /بازی بساز/,
+  /سایت بساز/,
+  /گیف بساز/,
+  /عکس بساز/,
+  /ویدیو بساز/,
+  /زیرنویس بساز/,
+  /موزیک بساز/,
+  /\b(make|create|build|generate)\b.{0,40}\b(file|document|image|video|game|site|audio|subtitle|spreadsheet|presentation)\b/i,
+  /\b(save|send|download|convert|fix|edit|upload)\b.{0,40}\b(file|document|image|video|game|site|audio|subtitle)\b/i,
+];
+
+function askedForFileAction(text) {
+  const t = String(text || '');
+  if (!t) return false;
+  return FILE_ACTION_RES.some((re) => re.test(t));
+}
+
+function flagUnverifiedClaims(text, toolsUsed, askedForFile) {
+  if (!text || !askedForFile) return text;
+  if (Array.isArray(toolsUsed) && toolsUsed.length > 0) return text;
+  if (!COMPLETION_CLAIM_RES.some((re) => re.test(text))) return text;
+  if (text.includes(UNVERIFIED_NOTE)) return text;
+  return `${text}\n\n${UNVERIFIED_NOTE}`;
+}

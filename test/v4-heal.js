@@ -6,6 +6,7 @@
 const assert = require('node:assert');
 const {
   withRetry, healTool, healService, classifyError, diagnoseAndReport, watchdog,
+  recordDiagnosis, lastDiagnosis,
 } = require('../heal.js');
 
 let passed = 0;
@@ -204,6 +205,26 @@ test('watchdog: gives up after maxRestarts', async () => {
   assert.strictEqual(r.ok, false);
   assert.strictEqual(r.restarts, 2);
   assert.ok(r.error instanceof Error);
+});
+
+// --- recordDiagnosis / lastDiagnosis (v5 wiring) ---------------------
+test('recordDiagnosis: stores the first line of the report as the summary', () => {
+  const attempts = [
+    { step: 'تماس با هوش مصنوعی (همهٔ مدل‌ها و کلیدها)', ok: false, detail: 'Gemini HTTP 500' },
+    { step: 'تلاش دوباره با کلید دوم', ok: false, detail: 'Gemini HTTP 500' },
+  ];
+  const rec = recordDiagnosis(attempts, 'پیامت را دوباره بفرست.');
+  assert.ok(rec.summary.startsWith('مشکل اینجاست:'), rec.summary);
+  assert.ok(rec.summary.includes('تماس با هوش مصنوعی'), rec.summary);
+  assert.ok(!rec.summary.includes('\n'), 'summary must be one line');
+  assert.ok(typeof rec.at === 'number' && rec.at > 0);
+  assert.strictEqual(lastDiagnosis(), rec);
+});
+
+test('recordDiagnosis: empty attempts still produce a report, never a crash', () => {
+  const rec = recordDiagnosis([], 'بگو دقیقاً چه می‌خواستی.');
+  assert.ok(rec.summary.length > 0);
+  assert.strictEqual(lastDiagnosis(), rec);
 });
 
 // --- run -------------------------------------------------------------

@@ -238,6 +238,13 @@ const stub = http.createServer(async (req, res) => {
     res.end('hello file content\nsecond line\n');
     return;
   }
+  if (req.url === '/test.mkv' && req.method === 'GET') {
+    // v4.1: a tiny downloadable "media file" for the RTMP DM-stream test.
+    res.writeHead(200, { 'content-type': 'video/x-matroska' });
+    try { res.end(fs.readFileSync('/tmp/mini-hermes-test-clip.mp4')); }
+    catch { res.end(Buffer.alloc(1024, 0)); }
+    return;
+  }
   if (req.url === '/gemini/chat/completions' && req.method === 'POST') {
     const body = await readJson(req);
     calls.completions += 1;
@@ -245,6 +252,13 @@ const stub = http.createServer(async (req, res) => {
     if (failGemini) {
       res.writeHead(failGeminiStatus, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'boom' } }));
+      return;
+    }
+    // v5: the startup model probe sends stream:false — the real API
+    // answers those with plain JSON, so the stub does too.
+    if (body && body.stream === false) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }));
       return;
     }
     res.writeHead(200, {
@@ -294,6 +308,19 @@ const stub = http.createServer(async (req, res) => {
   if (req.url.startsWith('/live/tgju/v1/market/indicator/summary-table-data/price_dollar_rl') && req.method === 'GET') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ data: [[2997650, 2950000, 3000000, 2950000, 39700, '1.35%', '2026-11-30', '1405-09-09']] }));
+    return;
+  }
+  if (req.url.startsWith('/live/tgju/v1/market/indicator/summary-table-data/geram18') && req.method === 'GET') {
+    // v4.1: gold gram-18 close matches the 2026-12-01 live probe (25,785,300 تومان).
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [[266062000, 257853000, 266062000, 257853000, -8209000, '-3.18%', '2026-11-30', '1405-09-09']] }));
+    return;
+  }
+  if (req.url.startsWith('/live/tgju/v1/market/indicator/summary-table-data/sekke') && req.method === 'GET') {
+    // v4.1: no Emami-coin key answers live (all variants HTTP 500) — the
+    // stub mirrors that so the bot must say so plainly, never guess.
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'no data' }));
     return;
   }
   if (req.url.startsWith('/live/openalex/works') && req.method === 'GET') {
@@ -570,6 +597,8 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       // v3: live/knowledge tools point at the stub; browser + stream mocked.
       BROWSER_DRIVER: 'mock',
       STREAM_MOCK: '1',
+      GAME_SMOKE_MOCK: '1', // v4.1: game builds verify with the mock smoke test
+      MINI_HERMES_TEST_MOCKS: '1', // v5: mock gate flag — mocks only work with this set
       // v3 wired stores point at temp files (never the repo's local stores).
       SCHEDULES_FILE: '/tmp/mini-hermes-test-server-schedules.json',
       WATCHLIST_FILE: '/tmp/mini-hermes-test-server-watchlist.json',
@@ -805,15 +834,15 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     const completionsBeforeModel = calls.completions;
     const pickerMsg = calls.sendMessage[calls.sendMessage.length - 1];
     const setBtn = (pickerMsg.reply_markup.inline_keyboard.flat())
-      .find((b) => b.callback_data === 'model:set:gemini-2.5-flash');
+      .find((b) => b.callback_data === 'model:set:gemini-3.8-flash');
     let modelSwitchOk = false;
     if (setBtn) {
-      enqueueUpdate(callbackUpdate(31, 'model:set:gemini-2.5-flash'));
+      enqueueUpdate(callbackUpdate(31, 'model:set:gemini-3.8-flash'));
       await sleep(800);
       enqueueUpdate(dmMsg(32, 'سلام دوباره'));
       modelSwitchOk = await waitFor(() =>
         calls.completions > completionsBeforeModel
-        && calls.completionBodies[calls.completionBodies.length - 1].model === 'gemini-2.5-flash');
+        && calls.completionBodies[calls.completionBodies.length - 1].model === 'gemini-3.8-flash');
     }
     check('model:set -> later AI answers use the picked model', modelSwitchOk);
     await waitForQuiet();
@@ -991,10 +1020,13 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     enqueueUpdate(groupMsg(52, '@testbot /status'));
     let statusOk = await waitFor(() => calls.sendMessage.length > sBefore
       && lastSendText().includes('روشن از') && lastSendText().includes('پولینگ')
-      && lastSendText().includes('gemini-2.5-flash') && lastSendText().includes('GB'));
+      && lastSendText().includes('gemini-3.8-flash') && lastSendText().includes('GB'));
     check('ACCEPT /status (group) -> real status (uptime, polling, model, RAM), no AI call',
       statusOk && calls.completions === cBefore
         && !lastSendText().includes('آرومه'));
+    // v5: the startup probe ran — /status names the probed-live model.
+    check('v5 model probe ran at startup and /status shows the probed-live model',
+      statusOk && lastSendText().includes('پروب استارتاپ') && lastSendText().includes('مدل زنده'));
 
     // /disk in a GROUP -> real numbers, never "no server access", no AI
     cBefore = calls.completions;
@@ -1034,7 +1066,7 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     sBefore = calls.sendMessage.length;
     enqueueUpdate(dmMsg(56, '/status'));
     const dmStatusOk = await waitFor(() => calls.sendMessage.length > sBefore
-      && lastSendText().includes('روشن از') && lastSendText().includes('gemini-2.5-flash'));
+      && lastSendText().includes('روشن از') && lastSendText().includes('gemini-3.8-flash'));
     check('ACCEPT /status (DM) -> real status, no AI call',
       dmStatusOk && calls.completions === cBefore);
     check('quota block in /status (DM) -> same block as /limits',
@@ -1666,6 +1698,87 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       check('v3 /stream (no video capability) -> honest fallback message, no fake stream', streamOk);
     }
 
+    // ================= v4.1 regressions =================
+    // (1) DM stream with media link + rtmps key -> RTMP ingest starts,
+    // never the old "group-only" refusal (user order: both DM and group).
+    {
+      const editsBefore = calls.editMessageText.length;
+      enqueueUpdate(dmMsg(300, 'اینو استریم کن http://127.0.0.1:18081/test.mkv rtmps://127.0.0.1:1/live/testkey'));
+      const dmStreamOk = await waitFor(() => calls.editMessageText.slice(editsBefore)
+        .some((c) => (c.text || '').includes('پخش زنده شروع شد')));
+      const noGroupOnly = !calls.sendMessage.slice(-5).some((c) => (c.text || '').includes('فقط در گروه'));
+      check('v4.1 DM stream (mkv + rtmps) -> RTMP push starts live, no group-only refusal', dmStreamOk && noGroupOnly);
+      await waitForQuiet();
+    }
+    // (1b) Same request in the group -> also starts via RTMP.
+    {
+      const editsBefore = calls.editMessageText.length;
+      enqueueUpdate(groupMsg(301, '@testbot اینو استریم کن http://127.0.0.1:18081/test.mkv rtmps://127.0.0.1:1/live/testkey'));
+      const groupStreamOk = await waitFor(() => calls.editMessageText.slice(editsBefore)
+        .some((c) => (c.text || '').includes('پخش زنده شروع شد')));
+      check('v4.1 group stream (mkv + rtmps) -> RTMP push starts live', groupStreamOk);
+      await waitForQuiet();
+    }
+    // (1c) A bare rtmps:// key with no intent words never reaches the AI.
+    {
+      const completionsBefore = calls.completions;
+      const sendsBefore = calls.sendMessage.length;
+      enqueueUpdate(dmMsg(302, 'rtmps://127.0.0.1:1/live/testkey'));
+      const bareOk = await waitFor(() => calls.sendMessage.length > sendsBefore
+        && lastSendText().includes('لینک فایل'));
+      check('v4.1 bare rtmps key (no intent words) -> stream handler asks for the file link, no AI call',
+        bareOk && calls.completions === completionsBefore);
+      await waitForQuiet();
+    }
+    // (3) /start while a currency prompt is pending -> welcome card,
+    // never the pending prompt's answer (proven 2026-12-01 hijack).
+    {
+      enqueueUpdate(callbackUpdate(303, 'live:dollar'));
+      await waitFor(() => calls.editMessageText.some((c) => (c.text || '').includes('کدوم ارز')));
+      const sendsBefore = calls.sendMessage.length;
+      enqueueUpdate(dmMsg(304, '/start'));
+      const startOk = await waitFor(() => calls.sendMessage.length > sendsBefore
+        && lastSendText().includes('مینی‌هرمس')
+        && JSON.stringify(calls.sendMessage[calls.sendMessage.length - 1].reply_markup || {}).includes('inline_keyboard'));
+      check('v4.1 /start with pending currency prompt -> welcome card with keyboard, prompt cancelled', startOk);
+      await waitForQuiet();
+    }
+    // (6) "طلا چنده" -> a real live TGJU price, never "دارم چک می‌کنم"
+    // with no answer. The coin has no answering endpoint, so the reply
+    // must say so plainly instead of guessing.
+    {
+      const sendsBefore = calls.sendMessage.length;
+      enqueueUpdate(dmMsg(305, 'طلا چنده'));
+      const goldOk = await waitFor(() => calls.sendMessage.length > sendsBefore
+        && lastSendText().includes('گرم طلای ۱۸ عیار')
+        && lastSendText().includes('25,785,300')
+        && lastSendText().includes('TGJU')
+        && lastSendText().includes('سکه‌ی امامی')
+        && lastSendText().includes('خوانده نشد'));
+      check('v4.1 "طلا چنده" -> live gram-18 price from TGJU + honest coin-unavailable line', goldOk);
+      await waitForQuiet();
+    }
+    // (2) "یه backgammon درست کن" -> a real verified game file, never a
+    // refusal about missing tools.
+    {
+      const docsBefore = calls.sendDocument.length;
+      enqueueUpdate(dmMsg(306, 'یه backgammon درست کن قوانین واقعی دو نفره با کامپیوتر'));
+      const gameOk = await waitFor(() => calls.sendDocument.length > docsBefore
+        && String(calls.sendDocument[calls.sendDocument.length - 1]).includes('تخته‌نرد.html'), 15000);
+      check('v4.1 backgammon request -> real verified game file delivered, no refusal', gameOk);
+      await waitForQuiet();
+    }
+    // (7) Latin city spelling in any case resolves like the Persian one.
+    {
+      const sendsBefore = calls.sendMessage.length;
+      enqueueUpdate(dmMsg(307, 'هوای Karaj'));
+      const cityOk = await waitFor(() => calls.sendMessage.length > sendsBefore
+        && lastSendText().includes('7.7')
+        && lastSendText().includes('Open-Meteo'));
+      check('v4.1 "هوای Karaj" (Latin spelling) -> live weather answer', cityOk);
+      await waitForQuiet();
+    }
+
     // Freshness: /dollar answer carries source + Tehran fetch time
     {
       const sendsBeforeFresh = calls.sendMessage.length;
@@ -1961,6 +2074,7 @@ function lastConfirmCallback(choice, fromIndex = 0) {
     {
       process.env.BROWSER_DRIVER = 'mock';
       process.env.STREAM_MOCK = '1';
+      process.env.MINI_HERMES_TEST_MOCKS = '1'; // v5: mock gate flag
       process.env.SCHEDULES_FILE = '/tmp/mini-hermes-test-schedules.json';
       process.env.WATCHLIST_FILE = '/tmp/mini-hermes-test-watchlist.json';
       process.env.BROWSER_SESSIONS_FILE = '/tmp/mini-hermes-test-sessions.json';

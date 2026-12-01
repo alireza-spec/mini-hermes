@@ -398,6 +398,31 @@ async function watchdog(fn, opts = {}) {
   }
 }
 
+// ------------------------------------------------------------------
+// Last-diagnosis record (v5) — diagnoseAndReport used to be exported
+// but never called anywhere. The AI-failure path in server.js now
+// records every exhausted failure here (real attempts, real cause),
+// and /status shows one line summarising it. In-memory only: a
+// restart clears it, which is honest — the record is about THIS run.
+// ------------------------------------------------------------------
+let lastDiagnosis = null;
+
+// recordDiagnosis(attempts, needFa) — build the report with
+// diagnoseAndReport and keep its first line (the «مشکل اینجاست»
+// line) as the one-line summary for /status. Returns the record.
+function recordDiagnosis(attempts, needFa) {
+  const full = diagnoseAndReport(attempts, needFa);
+  const summary = String(full).split('\n')[0] || 'عیب‌یابی ثبت شد.';
+  lastDiagnosis = { at: Date.now(), summary, need: needFa || '' };
+  return lastDiagnosis;
+}
+
+// lastDiagnosis() — the recorded diagnosis, or null when no failure
+// has been diagnosed yet in this run.
+function getLastDiagnosis() {
+  return lastDiagnosis;
+}
+
 module.exports = {
   withRetry,
   healTool,
@@ -405,5 +430,7 @@ module.exports = {
   classifyError,
   diagnoseAndReport,
   watchdog,
+  recordDiagnosis,
+  lastDiagnosis: getLastDiagnosis,
   sleep,
 };

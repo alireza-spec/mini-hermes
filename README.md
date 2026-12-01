@@ -1,4 +1,4 @@
-# Mini Hermes — v4
+# Mini Hermes — v5
 
 A minimal Telegram bot — a light version of Hermes that answers in
 private chats and in groups. Long polling (`getUpdates`), Node.js.
@@ -9,11 +9,175 @@ No inbound HTTP, no webhook, no public URL: the bot polls Telegram, so it
 works in a GitHub Codespace (whose URL changes on every start) and on any
 machine with outbound internet.
 
+**v5 status:** built 2026-12-01, local tests **720 checks, all pass**
+(`node test/local-test.js` 219/219 + 16 unit suites 501/501).
+NOT pushed, NOT started — the user is told when it is pushed and
+decides himself whether to turn it on.
+
 **v4 status:** built 2026-12-01, local tests **211/211 pass**
 (`node test/local-test.js`) + v4 suites: heal 20/20, live 19/19,
 userbot 29/29, quota 35/35, skills 32/32. Pushed to
 `alireza-spec/mini-hermes` (main) — code ready, bot NOT started (the
 user starts it himself).
+
+## v5 — what changed (and why)
+
+v3 went live 2026-12-01 ~15:29 and the user turned it off again at
+18:06: «خیلی ضعیفه عملکردش اصلا راضی نیستم» — very weak, not
+satisfied at all. v5 is the careful rebuild («با دقت درست کن»):
+every skill and tool verified for real, by running it — nothing
+marked done from reading code alone.
+
+1. **The brain is probed live at startup, not assumed.** v4.1
+   already defaulted to gemini-3.8-flash with a dead-model guard,
+   but nothing ever tested whether it answers. Now `probeModels()`
+   pings each candidate (non-streaming, max_tokens 1, 12 s per
+   attempt, 60 s total budget) and picks the first HTTP 200 with
+   real choices as primary; 404 retires a model for the boot,
+   429/503 retried once after 5 s, re-probe every 6 h and after
+   an exhausted AI call. Real probe with a live key (2026-12-01
+   ~18:20): 3.8-flash 503 (2.4 s), 3.7-flash 503 (6.1 s),
+   3.6-flash answered but took 92 s, 3.5-flash timed out after
+   2 min, 3-flash-preview answered in 5.1 s, 3.5-flash-lite in
+   1.8 s — so right now only lite + 3-flash-preview answer
+   promptly, and the probe discovers that live at every boot.
+   A failed re-probe keeps the previous known-good primary
+   (v5.1 fix). Each AI call also has a 45 s first-byte timeout
+   per lane, so one overloaded model can no longer stall a chat
+   call for minutes. `/status` shows the probed-live model and
+   warns plainly when only lite answers. gemini-2.0-flash was
+   removed from the picker — it is not in Google's models list
+   at all. Caveat: the probe ran with the connector's key, not
+   the bot's own Codespaces keys — the bot's startup probe at
+   deploy time is the final proof for those keys.
+2. **Web search works again.** DuckDuckGo HTML and Lite BOTH
+   return HTTP 202 with zero results from datacentre IPs
+   (bot-check, probed 2026-12-01) — that is why the bot said
+   "I don't know". `searchWeb` now falls back to Bing RSS
+   (`/search?format=rss`), verified live the same day: 8 real
+   results with real links for "tehran weather". All three dead
+   → honest failure, never invented results.
+3. **Skills parity: 121 wired / 18 missing of 139** (was 84/55 in v4, 118/21 at the v5 audit; merged count regenerated from `listSkills()`).
+   New modules: `ai.js` (standalone AI text helper for skills),
+   `telegram.js`, `subtitles.js` (SRT/VTT/ASS parse/convert/audit/
+   shift + silencedetect sync), `secrets.js`, `memstore.js`,
+   `calendar.js`, `sports.js`, `wiki.js`, `tempmail.js`,
+   `backup.js`. All 22 quick wins + 14 of 15 medium skills wired
+   (bot-presentation stays missing — the menu builder is not a
+   clean move). The 21 missing are honest: 14 need a key/account
+   the user has not provided (email, cloudflare, supabase,
+   instagram×3, tiktok, x-twitter, pinterest, spotify, soundcloud,
+   song-identification, subtitle-creation, telegram-search-
+   awareness), 3 are not wireable as tools, 1 is bot-presentation,
+   3 were downgraded as mislabelled (news-analysis,
+   scheduled-reports, sports-reminders-alerts — they only called
+   a generic helper). See `SKILLS_COVERAGE.md` (regenerated from
+   `listSkills()` by `scripts/gen-skills-coverage.js`).
+4. **Knowledge sources that were README-only are real now.**
+   WHO via the GHO API (verified live: Iran life expectancy 2023
+   77.7 years); TMDB TV search/details/schedule (verified live:
+   Breaking Bad 1396, 5 seasons, 62 episodes); Transfermarkt
+   player search via plain fetch (verified live: 32 rows for
+   "ronaldo"); SID / Magiran / Civilica / Varzesh3 as real
+   browser functions (parser-tested on fixtures — live browser
+   verification is still owed in the codespace, they block curl);
+   signup via `signupWith` (same challenge-stop rules as login).
+   Varzesh11 / Metrica are NOT implemented — both unreachable
+   from this VM with no verified search URL to parse.
+5. **Mock escape hatches are gated.** `BROWSER_DRIVER=mock`,
+   `STREAM_MOCK`, `GAME_SMOKE_MOCK`, `DEMUCS_MOCK` now take
+   effect only with `MINI_HERMES_TEST_MOCKS=1` also set (new
+   `mocks.js`); a stray mock var logs a loud startup warning
+   and is ignored. Tests set the flag explicitly.
+6. **Anti-fake now covers free-text AI answers too.**
+   `work.flagUnverifiedClaims` appends one honest line when the
+   model claims a file/task completion («ساختم»، «ذخیره شد»…)
+   while no tool ran that turn and the user asked for a file
+   action — pure chat is untouched. `heal.js` is wired for real
+   (`recordDiagnosis`, last-diagnosis line in `/status`).
+7. **Group-call streaming daemon is supervised.** The server
+   starts `userbot/stream.py --serve` at boot when Telethon and
+   a session exist (max 3 restarts, stopped on shutdown);
+   otherwise `/status` says plainly why it is unavailable. The
+   real join/play path is still unproven live — only the
+   supervisor logic is unit-tested.
+8. **Install route for a running codespace.**
+   `scripts/install-all-tools.sh` checks every tool first and
+   runs the setup script only if something is missing, then
+   prints a per-tool table. The v3 "tools missing on the live
+   box" gap is a script-run gap, not a script gap: the setup
+   script already installs LibreOffice, yt-dlp, espeak-ng,
+   whois, doc libs, Playwright, Demucs, ApiTap, telethon.
+
+Still open after v5: live browser verification of SID / Magiran /
+Civilica / Varzesh3 / Transfermarkt-fallback / signup in the
+codespace; live userbot login + group-call join/play smoke test
+with a real account; the bot's own-keys model probe at first
+boot; Varzesh11 / Metrica (need a reachable page first);
+bot-presentation extraction; telegram-mcp sidecar. CosmoX probe
+FAILED 2026-12-01 ~17:08 — do NOT wire it (see v4.1 note).
+
+## v4.1 — what changed (and why)
+
+v4 went live 2026-12-01 ~17:21 and the user phone-tested it
+17:32–17:38. Eight defects, all fixed here:
+
+1. **Streaming works BOTH ways now (RTMP ingest).** v4 said
+   "group-only" in DM and "userbot not logged in" in the group.
+   Now a media link + an `rtmps://` key in DM or in a group
+   downloads the file for real and pushes it with ffmpeg
+   (`-re -i file -c copy -f flv <key>`) — no login needed. The
+   userbot voice-chat path stays as the alternative for group
+   calls. The key is never logged or shown in full.
+2. **No more refusals.** "یه backgammon درست کن" fell to the AI,
+   which hallucinated "ابزار نصب نیست". Game-build phrasing now
+   routes to the real builder first, and backgammon is a real
+   playable game (full rules + computer AI, verified before
+   delivery). Other "can't" paths name exactly what is missing
+   and what would fix it.
+3. **/start can never be hijacked.** A slash command now cancels
+   every pending prompt first (the weather/currency prompts had
+   no `/` guard and swallowed it); /start always shows the
+   welcome card.
+4. **Bare links never reach the AI.** A bare `rtmps://` key with
+   no intent words used to fall to the model, which answered
+   nonsense ("دعوتت دارم"). Link-bearing messages now route to
+   the stream handler; empty quick-action prompts are refused
+   plainly instead of being sent to the model blank.
+5. **Live tools in the box.** /status reported yt-dlp, espeak-ng,
+   whois, py:docx/openpyxl/pypdf/pptx/demucs/cv2, playwright and
+   browserShell as missing — the setup script already installs
+   all of them, but it only runs at container creation and the
+   live box was never rebuilt. They are installed in the running
+   codespace (see deploy notes); demucs needs CPU torch (~700 MB)
+   and is the only heavy one.
+6. **Gold price is a real tool.** "طلا چنده" reached the AI, which
+   said "دارم چک می‌کنم" and never delivered. Now TGJU gram-18
+   (verified live: 25,785,300 تومان, 1405/09/09) with the
+   Emami-coin line honestly marked unreadable — no TGJU coin
+   endpoint answers (all variants HTTP 500).
+7. **Currency + city input accept every form.** "Eur" failed
+   after "USD" worked. Now Persian/English names, codes in any
+   case, and symbols ($, €, …) all resolve; city names resolve
+   case-insensitively (Karaj/karaj/KARAJ/کرج).
+8. **The brain is no longer the lite model.** The default primary
+   was gemini-2.5-flash, which Google retired (404) — every AI
+   call fell through to lite, which is why the bot sounded dumb.
+   Primary is now gemini-3.8-flash (Google's directed
+   replacement), mid lane gemini-3.5-flash, lite last only; a
+   dead-model guard swaps any retired primary even if an env var
+   names it. Live per-model probe from the codespace is still
+   owed at deploy time (the 17:00 probe found 3.5/3.8-flash
+   503 "high demand" — transient, not dead).
+
+Still open for v5: full 130-skill parity (55 missing need real
+modules); live userbot login/stream smoke test with a real
+account; telegram-mcp sidecar. — v5 note (2026-12-01): DONE,
+see the v5 section above (121/18, merged). CosmoX probe FAILED 2026-12-01
+~17:08 — do NOT wire it: the Gemini key is valid but Google's
+flash models were overloaded, kiwi is 403 from the codespace
+network, and the router leaked a 502 instead of falling over.
+Direct Gemini stays primary.
 
 ## v4 — what changed (and why)
 
@@ -70,9 +234,11 @@ exact cause.
    live probe is still BLOCKED — no keys in the environment (see
    COSMOX_PROBE.md); direct Gemini stays primary.
 
-Still open for v5: CosmoX live probe; full 130-skill parity (62
-missing need real modules); RTMP-ingest streaming; live userbot
-login/stream smoke test with a real account; telegram-mcp sidecar.
+Still open for v5: CosmoX live probe (done 2026-12-01 ~17:08 —
+FAILED, do not wire — see the v4.1 note above); full 130-skill
+parity (merged: 121 wired / 18 missing, regenerated from `listSkills()`); RTMP-ingest streaming (done in v4.1 — see above);
+live userbot login/stream smoke test with a real account;
+telegram-mcp sidecar.
 
 ## v3 — what changed (and why)
 
@@ -109,7 +275,7 @@ documents, audio editing incl. Demucs vocal isolation, game + website
 knowledge tools, daily tools (reminders, notes, watchers, watchlist,
 Jalali dates, places, TTS, ApiTap, whois, downloads, image
 generation, CSV stats), a stronger default model
-(gemini-2.5-flash, lite as fallback), and coloured buttons.
+(gemini-3.8-flash, 3.5-flash mid lane, lite as last fallback), and coloured buttons.
 See the menu map — it lists ONLY what is really wired.
 
 ## Anti-fake rule (code-enforced, not just a prompt)
@@ -122,11 +288,21 @@ See the menu map — it lists ONLY what is really wired.
   documents: pages/rows/slides).
 - `work.createReceipt()` tracks which tool ran; `finish(filePath)`
   re-verifies the file and throws when called with no file.
+- v5: the rule also covers free-text AI answers
+  (`work.flagUnverifiedClaims`): if the model claims a file/task
+  completion («ساختم»، «ذخیره شد»…) while no tool ran that turn
+  and the user asked for a file action, one honest line is appended
+  saying the claim is unverified. Pure chat is untouched.
 - System prompt: "Only tool results are facts. If no tool ran, the
   task did not happen. Never describe a file you did not create."
 - If a capability has no real implementation, the bot says plainly
   "this is not installed" and offers nothing fake. Same verification
   on every file-producing path (GIF, images, documents, audio, video).
+- v5: mock drivers (`BROWSER_DRIVER=mock`, `STREAM_MOCK`,
+  `GAME_SMOKE_MOCK`, `DEMUCS_MOCK`) only take effect with
+  `MINI_HERMES_TEST_MOCKS=1` also set — a stray mock var is
+  ignored and logged loudly at startup, so tests can never
+  silently fake verification in production.
 
 ## Menu map (exact — every button routes to a real handler)
 
@@ -174,7 +350,7 @@ not in the menu.
 | `/help` | Command list (only real commands) | no |
 | `/model` | Model picker with the real current model; tapping switches it (persisted per user); `/model <name>` also works | no |
 | `/new` | Resets the conversation context + the current working file | no |
-| `/status` | Uptime, RAM, Node, model, keys configured (count only), tools present/missing, polling state, quota block | no |
+| `/status` | Uptime, RAM, Node, probed-live model (+ warning if only lite answers), keys configured (count only), tools present/missing, polling state, stream-daemon state, last AI diagnosis, quota block | no |
 | `/disk` | Disk total/used/free, skills count, log size, memory-file size, tools | no |
 | `/limits` | Codespaces quota: 120 core-hours/month, ~2h/day on 2 cores, idle auto-stop, 32 GB disk, 8 GB RAM — plus the measured run-time block (today/month used and remaining, session length, days left, daily pace) | no |
 | `/memory` | Turns stored, saved summaries, facts count, memory-file size vs 256 KB cap | no |
@@ -186,7 +362,7 @@ not in the menu.
 | `/secret <نام>` | Gives back the one named secret (DM-only, allowlist-only) | no |
 | `/access` | Group grants list + revoke buttons (owner-only, in the group) | no |
 | `/gif [متن]` | Makes a GIF from the replied-to photo/video, or waits for media | no |
-| `/search <سوال>` | Live web search (DuckDuckGo HTML → Lite fallback) with source + time | no |
+| `/search <سوال>` | Live web search (DuckDuckGo HTML → Lite → Bing RSS fallback) with source + time | no |
 | `/weather <شهر>` | Open-Meteo current weather (geocoding + forecast) | no |
 | `/dollar` | Dollar price from TGJU (latest close + date) | no |
 | `/news [موضوع]` | News via live search | no |
@@ -322,9 +498,9 @@ failure instead of presenting stale numbers as current.
 
 ## Model
 
-- Default: **gemini-2.5-flash** (stronger flash, non-lite),
-  fallback: **gemini-3.5-flash-lite** (the old v2 model).
-  Env-configurable: `GEMINI_MODEL` / `GEMINI_FALLBACK_MODEL`.
+- Default: **gemini-3.8-flash** (strongest live flash; 2.5-flash is retired by Google — see server.js DEAD_GEMINI_MODELS),
+  mid lane: **gemini-3.5-flash**, fallback: **gemini-3.5-flash-lite** (last only).
+  Env-configurable: `GEMINI_MODEL` / `GEMINI_MID_MODEL` / `GEMINI_FALLBACK_MODEL`.
   Key rotation kept (second key on 401/402/403/429); the fallback
   lane runs when the stronger model fails or rate-limits.
 - Stronger-model reachability with the current keys was NOT probed
@@ -408,10 +584,10 @@ failure instead of presenting stale numbers as current.
 
 | Area | Sources (free, no key) | Notes |
 |---|---|---|
-| Research | OpenAlex, Semantic Scholar, arXiv, PubMed/PMC, DOAJ, Project Gutenberg (books) | Real results with title/author/year/source/link; paywalled paper → abstract + official link, never a pirated copy (no Sci-Hub, no paywall bypass). Persian sources (SID, Magiran, Civilica) via the browser tool where reachable. |
-| Medical | openFDA (labels, adverse events, recalls), PubMed/PMC, WHO, MedlinePlus, OpenAlex | **Information only — never diagnoses, never prescribes, never adjusts a dose.** Every medical answer carries the disclaimer line. Symptoms asking "what do I have" → general info + urge seeing a doctor. |
-| Cinema/TV/theatre | TMDB (via the family-night proxy), IMDb/OMDb where reachable | Search, details, cast, crew, ratings, trending, genres, years; Persian explanations from real fetched data, never invented. Theatre/programmes via the same search tooling; no reliable data → said plainly. |
-| Sports | FotMob, SofaScore (unofficial JSON APIs), Transfermarkt, Varzesh11, Metrica, Varzesh3 (via browser), ESPN fallback | Fallback order: FotMob/SofaScore API first, then Persian sites via browser, then ESPN. A failed source is named; numbers from different sources are never mixed into one line; a stale score is never presented as live. Probe status (2026-12-01, VM): FotMob API 404, SofaScore live endpoint 403 (challenge), ESPN scoreboard WORKS. FotMob/SofaScore are **unverified from this VM** — they must be re-probed in the codespace. |
+| Research | OpenAlex, Semantic Scholar, arXiv, PubMed/PMC, DOAJ, Project Gutenberg (books) | Real results with title/author/year/source/link; paywalled paper → abstract + official link, never a pirated copy (no Sci-Hub, no paywall bypass). Persian sources (SID, Magiran, Civilica) are real browser functions now (v5) — parser-tested on fixtures; live browser verification still owed in the codespace (SID gives curl a Cloudflare interstitial, Magiran 403, Civilica unreachable from this VM). |
+| Medical | openFDA (labels, adverse events, recalls), PubMed/PMC, WHO (GHO API), MedlinePlus, OpenAlex | **Information only — never diagnoses, never prescribes, never adjusts a dose.** Every medical answer carries the disclaimer line. Symptoms asking "what do I have" → general info + urge seeing a doctor. WHO verified live in v5 (GHO API: Iran life expectancy 2023, 77.7 years). |
+| Cinema/TV/theatre | TMDB (via the family-night proxy), IMDb/OMDb where reachable | Search, details, cast, crew, ratings, trending, genres, years; Persian explanations from real fetched data, never invented. TV search/details/schedule are real v5 functions (verified live: Breaking Bad 1396, 5 seasons, 62 episodes); TMDB gives shows, not per-episode times — said plainly. Theatre/programmes via the same search tooling; no reliable data → said plainly. |
+| Sports | FotMob, SofaScore (unofficial JSON APIs), Transfermarkt (plain fetch), Varzesh3 (browser), ESPN fallback | Fallback order: FotMob/SofaScore API first, then Transfermarkt/Varzesh3, then ESPN. A failed source is named; numbers from different sources are never mixed into one line; a stale score is never presented as live. Probe status (2026-12-01, VM): FotMob API 404, SofaScore live endpoint 403 (challenge), ESPN scoreboard WORKS, Transfermarkt plain fetch WORKS (32 rows for "ronaldo"). Varzesh3 is browser-only (unreachable from this VM). **Varzesh11 / Metrica are NOT implemented** — both unreachable, no verified search URL. |
 | Radio/TV | radio-browser.info (worldwide, every country), search/TMDB + official public sources for TV | Station search by name/country/genre, stream URLs, bitrate/codec; playback via stream link / group audio. Live TV playback ONLY for publicly/legally available official streams — never pirated IPTV or pay-channel restreams. No legal stream → programme details + plain "no legal stream". Per-user station lists (add/remove/favourites). |
 | Music | MusicBrainz, iTunes Search (30 s previews, album art), browser/search for videos + news | Search artist/track/album, discography, track details, lyrics where a free source returns them, video lookup with links, new releases. **No pirated full audio** — full copyrighted file request → plain refusal + preview + official links. |
 
@@ -503,30 +679,41 @@ differently — Telegram Web renders `success` as BLUE (same as
 colours. A test asserts every menu button carries the intended
 style for its action type.
 
-## Honest limits (what v3 does NOT do)
+## Honest limits (what v5 does NOT do)
 
 - **Live browser external loads** were never verified from this VM
   (egress proxy blocks them). The codespace has direct internet;
-  verify there before promising a page read.
+  verify there before promising a page read. SID / Magiran /
+  Civilica / Varzesh3 / Transfermarkt-browser-fallback / signup
+  all fall in this bucket — implemented + fixture-tested, live
+  verification owed in the codespace.
 - **FotMob / SofaScore** unverified from this VM (404 / 403).
-  ESPN works. Transfermarkt often bot-blocks (best-effort).
+  ESPN works. Transfermarkt plain fetch works.
+- **Varzesh11 / Metrica** are not implemented at all (both
+  unreachable from this VM, no verified search URL).
 - **arXiv / Gutendex** returned empty responses from this VM.
   Semantic Scholar rate-limits the shared IP (429 — handled
-  gracefully, falls back to OpenAlex).
+  gracefully, falls back to OpenAlex). OpenAlex itself hit its
+  shared-IP daily budget once (needs its own key or off-peak
+  retry — reported honestly when it happens).
 - **Demucs** not verified working yet (see above).
 - **Group-call video streaming** join path not verified live
   (needs a logged-in userbot + a real group call in the codespace).
+  The daemon supervisor is unit-tested only.
 - **Email** is not wired — no mailbox credentials have been
   supplied. The bot cannot send/read mail until the user supplies
   them.
 - **Whisper** (word-exact subtitle timing) is not installed;
   subtitle creation from video uses even timing, stated as
-  approximate.
+  approximate. Subtitle sync is a coarse silencedetect offset
+  only — exact sync needs Whisper.
 - **Song identification** (fingerprinting) needs an AudD-style API
   key — not supplied.
-- **Stronger Gemini model** reachability with the current keys was
-  not probed from this VM (keys are not here); fallback to lite
-  is automatic and visible in `/status`.
+- **Stronger Gemini model** reachability with the bot's own keys
+  was not probed from this VM (keys are not here); the startup
+  probe runs at first boot in the codespace and `/status` shows
+  the result. With the connector's key, only lite +
+  3-flash-preview answered promptly on 2026-12-01 ~18:20.
 - **Reminders / watchers** fire only while the bot is awake
   (codespace sleeps; no cron).
 - **Telegram cannot embed a truly interactive live browser** —
@@ -536,13 +723,13 @@ style for its action type.
 
 ## Parity with Altare Hermes (audit 2026-12-01 + audit-fix pass)
 
-> v4 note (2026-12-01): this section is the v3 reachability audit
-> (WIRED = reachable from `server.js`). The v4 dispatcher frame is
-> different and newer: `skills.js` counts WIRED only if `runSkill()`
-> calls a real implementation — **84 wired / 55 missing of 139**
-> (see `SKILLS_COVERAGE.md`; `/skills` in the bot). The row table
-> below predates the dispatcher; use it for row-level detail, not
-> for the totals.
+> v5 note (2026-12-01): the dispatcher totals at the v5 audit were
+> **118 wired / 21 missing of 139** (see `SKILLS_COVERAGE.md`,
+> regenerated from `listSkills()`; `/skills` in the bot). The v4
+> dispatcher counted **84 wired / 55 missing of 139**. The row
+> table below predates the dispatcher; use it for row-level detail,
+> not for the totals. The merged-tree count is **121 wired /
+> 18 missing** (regenerated from `listSkills()` after the merge).
 
 Three read-only audits by independent subagents (2026-12-01 01:50,
 02:46 and 02:53 UTC) against the v3 code, plus the audit-fix pass the
@@ -947,7 +1134,7 @@ nothing, so the start always comes from you (or from Silco when you ask).
 | `GEMINI_API_KEY_2` | no | Second Gemini key; rotated to on 401/402/403/429 |
 | `TELEGRAM_BOT_USERNAME` | no* | Bot username without `@` (learned via `getMe` if unset) |
 | `TELEGRAM_BOT_ID` | no* | Bot numeric id (learned via `getMe` if unset) |
-| `GEMINI_MODEL` | no | Default model, `gemini-2.5-flash` |
+| `GEMINI_MODEL` | no | Default model, `gemini-3.8-flash` |
 | `GEMINI_FALLBACK_MODEL` | no | Fallback model, `gemini-3.5-flash-lite` |
 | `TELEGRAM_POLL_TIMEOUT` | no | Long-poll wait in seconds, default `30` |
 | `LIVE_DDG_BASE` / `LIVE_DDG_LITE_BASE` | no | Search base URLs (tests point them at the stub) |
@@ -975,12 +1162,12 @@ node test/local-test.js
 
 It starts a fake Telegram/Gemini server, runs `server.js` against it,
 feeds fake updates through `getUpdates`, and checks the startup
-(webhook cleared, polling, offset advancing), trigger rules, streaming
+(webhook cleared, model probe, polling, offset advancing), trigger rules, streaming
 edits, edit-in-place callbacks, live tools (mocked), browser sessions
 (mocked), login flows, stream controls, the error path, and the v3
 module checks (real ffmpeg/soffice/doc libs where present, mocked
 fetch/browser/Demucs elsewhere). Exit code 0 means all checks passed
-(188 checks in v3).
+(219 checks in v5).
 
 ```sh
 node --check server.js
@@ -991,23 +1178,45 @@ node --check test/local-test.js
 
 - `server.js` — the whole bot: long-polling loop, trigger rules,
   per-speaker memory, Gemini streaming, live status + edits, files,
-  GIF, inline mode, group access, v3 tools + menus.
+  GIF, inline mode, group access, v3 tools + menus. v5: startup
+  model probe (strongest live model as primary), 45 s first-byte
+  timeout per AI lane, 6 h re-probe, stream-daemon supervisor.
 - `quota.js` — Codespaces run-time tracker (measured minutes, Tehran tz).
 - `live.js` — search / news / weather / dollar / places (live data).
+  v5: Bing RSS fallback when DuckDuckGo is bot-blocked.
 - `knowledge.js` — research / medical / cinema / sports / radio / music.
+  v5: WHO via GHO API, TMDB TV, Transfermarkt, SID / Magiran /
+  Civilica / Varzesh3 via browser.
 - `browse.js` — headless browser (Playwright), sessions, login flows.
+  v5: `signupWith` (same challenge-stop rules as login).
 - `docs.js` + `docstool.py` — Office + PDF create/edit/search/convert.
 - `stream.js` + `userbot/stream.py` — group-call streaming control plane + sidecar daemon.
 - `games.js` — game templates + verification.
 - `audio.js` — audio editing (ffmpeg/sox/Demucs) + TTS.
 - `dev.js` — website + Telegram-bot scaffolding.
 - `media.js` — video/image tools (ffmpeg, yt-dlp, Pollinations).
+  v5: `makeGif`, `sliceImage`.
 - `schedule.js` — reminders / notes / watchers.
 - `watchlist.js` — per-user watchlist store.
 - `dates.js` — Jalali ↔ Gregorian conversion.
 - `chartstool.py` — CSV stats / top / charts.
 - `apitap.js` — ApiTap discover / replay (skill 131).
 - `work.js` — anti-fake: work receipts + file verification.
+  v5: `flagUnverifiedClaims` for free-text AI answers.
+- `skills.js` — v5 skill dispatcher (121 wired / 18 missing, merged count regenerated from `listSkills()`).
+- `ai.js` — v5 standalone AI text helper for skills (env keys,
+  same model lanes, 45 s timeout).
+- `telegram.js` — v5 standalone Bot API client for skills.
+- `subtitles.js` — v5 SRT/VTT/ASS parse/convert/audit/shift + sync.
+- `secrets.js` — v5 one-time secrets store + password generator.
+- `memstore.js` — v5 memory-store helpers for skills.
+- `calendar.js` — v5 dated events + Iranian occasions.
+- `sports.js` — v5 follow store + unit/time conversions.
+- `wiki.js` — v5 Wikipedia lookup for skills.
+- `tempmail.js` — v5 GuerrillaMail temp addresses (rate-limited).
+- `backup.js` — v5 tar backup + update check for skills.
+- `mocks.js` — v5 mock gate (mocks need `MINI_HERMES_TEST_MOCKS=1`).
+- `currency.js` — live FX for every currency (TGJU dollar × er-api).
 - `SYMBOLS.md` — the non-emoji symbol palette + one-symbol-per-section
   mapping. The bot UI uses only these.
 - `BOT_REFERENCES.md` — what was actually verified about the
@@ -1023,6 +1232,12 @@ node --check test/local-test.js
   yt-dlp, Demucs CPU torch, ApiTap, Telethon/py-tgcalls, wrangler, gh).
 - `scripts/install-browser.sh` — manual browser install for an
   already-running codespace.
+- `scripts/install-all-tools.sh` — v5: install any missing tool in an
+  already-running codespace. Checks every tool first; runs the setup
+  script only if something is missing, then prints a per-tool table.
+  Run it in the codespace terminal after a pull, then restart the bot.
+- `scripts/gen-skills-coverage.js` — v5: regenerates
+  `SKILLS_COVERAGE.md` from `listSkills()` (run after any map change).
 - `Dockerfile` — `node:20-alpine`, for running the same file in any
   container host (no port is exposed: polling needs no inbound HTTP).
 - `.env.example` — empty placeholders only.

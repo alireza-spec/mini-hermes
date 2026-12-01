@@ -80,7 +80,8 @@ const schedule = require('./schedule'); // reminders / notes / page+price watche
 const watchlistMod = require('./watchlist'); // per-user watchlist store
 const currency = require('./currency'); // v4: live FX for every currency
 const heal = require('./heal'); // v4: self-healing (retry, classify, repair)
-const skillsMod = require('./skills'); // v4: skill dispatcher (77 wired / 62 missing)
+const mocks = require('./mocks'); // v5: test mocks gated behind MINI_HERMES_TEST_MOCKS=1
+const skillsMod = require('./skills'); // v5: skill dispatcher (118 wired / 21 missing, verified by listSkills())
 const userbotLogin = require('./userbot-login'); // v4: in-chat userbot login
 const dates = require('./dates'); // Jalali <-> Gregorian conversion
 const apitap = require('./apitap'); // ApiTap discover / replay (skill 131)
@@ -92,13 +93,154 @@ let BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '').t
 let BOT_ID = process.env.TELEGRAM_BOT_ID ? Number(process.env.TELEGRAM_BOT_ID) : null;
 const TELEGRAM_API_BASE = (process.env.TELEGRAM_API_BASE || 'https://api.telegram.org').replace(/\/$/, '');
 const GEMINI_BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
-// v3 model: stronger flash by default, lite as the fallback lane.
-// Env-configurable; key rotation is kept (see geminiStreamBody).
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+// v4.1 model lanes: strongest working flash first, lite LAST.
+// Probe evidence (CosmoX probe, codespace, 2026-12-01 ~17:00):
+// gemini-2.5-flash -> 404 "no longer available to new users"
+// (Google directs to gemini-3.8-flash); gemini-3.5-flash and
+// gemini-3.8-flash -> 503 "high demand" (transient overload, not
+// dead); the key itself is valid. So the primary MUST be 3.8-flash
+// (Google's directed replacement), 3.5-flash is the middle lane, and
+// lite is only the last fallback — never leave a dead model primary.
+// Models Google has retired for new users — a primary from this list
+// is never used, even if an env var names it: the guard below swaps
+// it for the fallback and logs loudly.
+const DEAD_GEMINI_MODELS = ['gemini-2.5-flash'];
+function effectiveModel(name, fallback) {
+  if (name && !DEAD_GEMINI_MODELS.includes(name)) return name;
+  if (name) console.log(`[mini-hermes] model ${name} is retired by Google; using ${fallback} instead`);
+  return fallback;
+}
 // NOTE (v4): LLM.kiwi was probed 2026-12-01 and REJECTED as a chat lane
 // (key authenticates, but model "auto" answers Persian in nonsense
 // German/English — see MEMORY.md). Do NOT add it as a fallback lane.
-const GEMINI_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite';
+const GEMINI_MODEL = effectiveModel(process.env.GEMINI_MODEL || 'gemini-3.8-flash', 'gemini-3.8-flash');
+const GEMINI_MID_MODEL = effectiveModel(process.env.GEMINI_MID_MODEL || 'gemini-3.5-flash', 'gemini-3.5-flash');
+const GEMINI_FALLBACK_MODEL = effectiveModel(process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite');
+// v5: STARTUP MODEL PROBE — the brain must be the strongest model that
+// actually answers, discovered live, never assumed. Evidence: 2.5-flash is
+// 404-dead and 3.5/3.8-flash were 503-overloaded at the last probe, so a
+// hardcoded primary can silently land every AI call on the weak lite lane
+// (the user's "very weak" verdict on v3). The probe runs once at startup:
+// a tiny non-streaming "ping" (max_tokens 1, 12 s per attempt, 60 s total
+// budget) per candidate in strength order; the first HTTP 200 with real
+// choices becomes the primary. If only lite answers, /status says so
+// plainly instead of pretending the bot is smart. No key is ever logged.
+// Real probe (connector key, 2026-12-01 ~18:20 Tehran): 3.8-flash 503 in
+// 2.4s, 3.7-flash 503 in 6.1s, 3.6-flash answered but took 92s, 3.5-flash
+// read-timed-out after 2min, 3-flash-preview answered in 5.1s,
+// 3.5-flash-lite answered in 1.8s. So right now only lite + 3-flash-preview
+// answer promptly — the probe must discover this live at every boot, and
+// a 12s attempt timeout correctly treats a 92s model as unusable.
+// gemini-2.0-flash is NOT in Google's models list at all (checked
+// 2026-12-01) — it must never be a candidate or a picker entry.
+const MODEL_CANDIDATES = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
+// Models the probe found 404-dead at runtime (retirements discovered live,
+// e.g. a future 2.5-flash-style removal) — never primary, never picked.
+const PROBE_DEAD = new Set();
+const MODEL_PROBE = { ran: false, at: null, primary: null, onlyLite: false, results: [] };
+let PROBED_PRIMARY = null;
+
+async function probeOneModel(model, key, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${GEMINI_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }),
+      signal: ctrl.signal,
+    });
+    let ok = res.ok;
+    if (ok) {
+      try {
+        const j = await res.json();
+        ok = Array.isArray(j.choices) && j.choices.length > 0;
+      } catch { ok = false; }
+    }
+    return { model, ok, status: res.status, ms: Date.now() - started };
+  } catch (err) {
+    return { model, ok: false, status: 0, error: err.name === 'AbortError' ? 'timeout' : String(err.message || err), ms: Date.now() - started };
+  } finally { clearTimeout(t); }
+}
+
+async function probeModels() {
+  const keys = [GEMINI_API_KEY, GEMINI_API_KEY_2].filter(Boolean);
+  if (!keys.length) {
+    MODEL_PROBE.ran = true;
+    MODEL_PROBE.results = [{ model: '(none)', ok: false, status: 0, error: 'no key' }];
+    console.log('[mini-hermes] model probe: no Gemini key configured');
+    return MODEL_PROBE;
+  }
+  const deadline = Date.now() + 60000;
+  const ordered = [];
+  if (GEMINI_MODEL && !DEAD_GEMINI_MODELS.includes(GEMINI_MODEL) && !PROBE_DEAD.has(GEMINI_MODEL)) ordered.push(GEMINI_MODEL);
+  for (const m of MODEL_CANDIDATES) if (!ordered.includes(m) && !DEAD_GEMINI_MODELS.includes(m) && !PROBE_DEAD.has(m)) ordered.push(m);
+  for (const model of ordered) {
+    if (Date.now() > deadline) break;
+    let modelDone = false; // true when this model should not be tried again
+    for (let ki = 0; ki < keys.length && !modelDone; ki++) {
+      for (let attempt = 0; attempt < 2 && !modelDone; attempt++) {
+        if (attempt > 0) await sleep(5000);
+        if (Date.now() > deadline) break;
+        const r = await probeOneModel(model, keys[ki], 12000);
+        MODEL_PROBE.results.push({ ...r, key: ki + 1, attempt: attempt + 1 });
+        if (r.ok) {
+          PROBED_PRIMARY = model;
+          MODEL_PROBE.primary = model;
+          MODEL_PROBE.onlyLite = model === GEMINI_FALLBACK_MODEL;
+          MODEL_PROBE.ran = true;
+          MODEL_PROBE.at = new Date().toISOString();
+          console.log(`[mini-hermes] model probe: primary=${model} (key ${ki + 1}, ${r.ms}ms)`);
+          return MODEL_PROBE;
+        }
+        if (r.status === 404) {
+          // Retired by Google: remember it for this boot, never primary.
+          PROBE_DEAD.add(model);
+          console.log(`[mini-hermes] model probe: ${model} is 404-dead, blacklisted for this boot`);
+          modelDone = true;
+        } else if (r.status === 429 || r.status === 503) {
+          // Transient overload: retry once (attempt loop); after the 2nd
+          // failure this model is unavailable for this boot.
+          if (attempt === 1) modelDone = true;
+        } else if (r.status === 401 || r.status === 403) {
+          // Auth failure: worth the second key — break the attempt loop.
+          break;
+        } else {
+          // Timeout, network error, 500, …: stop trying this model.
+          modelDone = true;
+        }
+      }
+    }
+  }
+  MODEL_PROBE.ran = true;
+  MODEL_PROBE.at = new Date().toISOString();
+  // v5.1: a failed (re-)probe must not destroy the known-good verdict.
+  // The startup probe proved a model answers; a later total failure
+  // (an outage, or the stub failing during a test) proves nothing
+  // about that model. Keep the previous primary — the lane loop tries
+  // every model x key on each call anyway — unless the re-probe
+  // PROVED the old primary dead (404), in which case drop it. A
+  // boot-time probe with no prior primary leaves it null, as before.
+  if (MODEL_PROBE.primary && PROBE_DEAD.has(MODEL_PROBE.primary)) {
+    MODEL_PROBE.primary = null;
+  } else if (MODEL_PROBE.primary) {
+    console.log(`[mini-hermes] model probe: NO model answered — keeping previous primary=${MODEL_PROBE.primary}`);
+  }
+  if (!MODEL_PROBE.primary) {
+    console.log('[mini-hermes] model probe: NO model answered — AI calls will try all lanes and may fail');
+  }
+  return MODEL_PROBE;
+}
+
+function modelProbeLine() {
+  if (!MODEL_PROBE.ran) return 'مدل زنده: <code>در حال پروب…</code>';
+  if (MODEL_PROBE.primary) {
+    const warn = MODEL_PROBE.onlyLite ? ' — هشدار: فقط مدل ضعیف جواب می‌دهد، مغز قوی در دسترس نیست.' : '';
+    return `مدل زنده: <code>${MODEL_PROBE.primary}</code> (پروب استارتاپ)${warn}`;
+  }
+  return 'مدل زنده: <code>هیچ مدلی جواب نداد</code> — تماس‌های هوش مصنوعی احتمالاً خطا می‌دهند.';
+}
 // Only these Telegram user ids may use the bot (the three Hermes people).
 // Overridable via ALLOWED_USERS (comma-separated ids).
 const ALLOWED_USERS = new Set(
@@ -265,11 +407,17 @@ const UI_TEXT = {
   aiEmpty: 'هوش مصنوعی جواب خالی برگردوند — چیزی برای نشان دادن نیست. دوباره بگو.',
   aiNetworkError: 'به سرور هوش مصنوعی وصل نشدم (ارتباط برقرار نشد). اینترنت کداسپیس یا خود سرویس مشکل دارد؛ یه دقیقه دیگه دوباره بگو.',
   // Model picker: the models the bot can actually use on this endpoint.
-  // Default is the stronger flash (v3); lite is the fallback lane.
+  // v5: gemini-2.0-flash was REMOVED — it is not in Google's models list
+  // at all (checked 2026-12-01). 3-flash-preview answers promptly in the
+  // live probe while 3.5/3.6/3.7/3.8 are overloaded; the startup probe
+  // decides the live primary, the picker only offers real model names.
   models: [
-    { id: 'gemini-2.5-flash', label: 'Flash 2.5 (پیش‌فرض)' },
-    { id: 'gemini-3.5-flash-lite', label: 'Flash Lite (جایگزین)' },
-    { id: 'gemini-2.0-flash', label: 'Flash 2.0' },
+    { id: 'gemini-3.8-flash', label: 'Flash 3.8 (پیش‌فرض)' },
+    { id: 'gemini-3.7-flash', label: 'Flash 3.7' },
+    { id: 'gemini-3.6-flash', label: 'Flash 3.6' },
+    { id: 'gemini-3.5-flash', label: 'Flash 3.5' },
+    { id: 'gemini-3-flash-preview', label: 'Flash 3 پیش‌نمایش' },
+    { id: 'gemini-3.5-flash-lite', label: 'Flash Lite (جایگزین آخر)' },
   ],
   newChatDone: 'گفت‌وگوی تازه شروع شد.',
   unknownCommand: (name) => `دستور /${name} رو نمی‌شناسم.`,
@@ -1476,7 +1624,9 @@ function statusText() {
     `رم مصرفی: <code>${(process.memoryUsage().rss / 1048576).toFixed(0)} MB</code>`,
     `رم آزاد سیستم: <code>${(os.freemem() / 1073741824).toFixed(1)} GB</code> از <code>${(os.totalmem() / 1073741824).toFixed(1)} GB</code>`,
     `Node: <code>${process.version}</code>`,
-    `مدل: <code>${GEMINI_MODEL}</code>`,
+    modelProbeLine(),
+    streamDaemonLine(),
+    healDiagnosisLine(),
     `کلیدهای هوش مصنوعی: <code>${keys}</code> عدد تنظیم شده`,
     `مهارت‌ها: <code>${SKILLS.count}</code> فایل`,
     `ابزارها: ${toolsLine}`,
@@ -1844,7 +1994,9 @@ async function handleLocalCommand(msg, name, args, opts = {}) {
   };
   switch (name) {
     case 'start':
-      // Welcome card, never a chat ramble.
+      // Welcome card, never a chat ramble — and never a pending
+      // submenu/prompt: /start always resets to home (v4.1).
+      clearPendingPrompts(userId);
       await sendHtml(chatId, {
         text: UI_TEXT.welcomeCollapsed,
         reply_markup: welcomeKeyboard(false),
@@ -2225,6 +2377,30 @@ async function handleLiveDollar(chatId, userId, editMessageId) {
     `تاریخ: <code>${escapeHtml(r.dateGregorian || '')}</code> (${escapeHtml(r.dateJalali || '')})`,
     `\nمنبع: TGJU — ${live.tehranNow()}`,
   ];
+  await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
+}
+
+// v4.1 — live gold price (TGJU). "طلا چنده" used to reach the AI, which
+// said "دارم چک می‌کنم" and never delivered a price; now it is a real
+// tool like the dollar price. The Emami coin has no answering TGJU
+// endpoint (all variants 500 from the codespace network) — when it
+// does not answer the reply says so plainly instead of guessing.
+async function handleLiveGold(chatId, userId, editMessageId) {
+  const r = await liveWithRetry(() => live.getGoldPrice());
+  if (!r.ok) {
+    await answerWith(chatId, `قیمت طلا خوانده نشد: ${escapeHtml(r.error || '')}`, editMessageId);
+    return;
+  }
+  const lines = [
+    '<b>✦ قیمت طلا:</b>',
+    `گرم طلای ۱۸ عیار: <code>${r.gram18Toman.toLocaleString('en-US')} تومان</code> (<code>${r.gram18Rial.toLocaleString('en-US')} ریال</code>)`,
+  ];
+  if (r.sekkehToman) lines.push(`سکه‌ی امامی: <code>${r.sekkehToman.toLocaleString('en-US')} تومان</code>`);
+  else lines.push(`سکه‌ی امامی: ${escapeHtml(r.sekkehError || 'خوانده نشد')}`);
+  lines.push(`باز: <code>${r.openRial.toLocaleString('en-US')}</code> — کمترین: <code>${r.lowRial.toLocaleString('en-US')}</code> — بیشترین: <code>${r.highRial.toLocaleString('en-US')}</code>`);
+  lines.push(`تغییر: <code>${r.changeRial.toLocaleString('en-US')}</code> (${escapeHtml(r.changePct || '')})`);
+  lines.push(`تاریخ: <code>${escapeHtml(r.dateGregorian || '')}</code> (${escapeHtml(r.dateJalali || '')})`);
+  lines.push(`\nمنبع: TGJU — ${live.tehranNow()}`);
   await answerWith(chatId, lines.join('\n'), editMessageId, nextStepsKeyboard('chat'));
 }
 
@@ -2619,6 +2795,8 @@ async function handleLoginStep(msg, cleanText) {
 // --- Group streaming -------------------------------------------------------
 
 const streamControllers = new Map(); // chatId -> StreamController
+let streamDaemon = null; // v5: supervised `stream.py --serve` child (or null)
+let streamDaemonStatus = 'بررسی نشده'; // v5: plain reason when the daemon never started
 
 function userbotLoggedIn() {
   // v4: login.py writes userbot/<phone-digits>.session — ANY session
@@ -2633,7 +2811,7 @@ function userbotLoggedIn() {
 function streamControllerFor(chatId) {
   if (!streamControllers.has(chatId)) {
     streamControllers.set(chatId, new streamMod.StreamController({
-      loggedIn: process.env.STREAM_MOCK === '1' ? true : userbotLoggedIn(),
+      loggedIn: mocks.mockOn('STREAM_MOCK') ? true : userbotLoggedIn(),
       videoCapable: process.env.STREAM_VIDEO_CAPABLE === '1',
     }));
   }
@@ -2651,6 +2829,17 @@ function streamStatusText(ctrl) {
 }
 
 async function handleStreamCommand(chatId, userId, args, msg) {
+  // v4.1: /stream with a media link + rtmps key works in DM and in the
+  // group via RTMP ingest — no login needed, no group-only refusal.
+  const scanned = scanStreamUrls(args || '');
+  if (scanned.rtmpUrl && scanned.mediaUrl) {
+    await startRtmpFlow(chatId, scanned.mediaUrl, scanned.rtmpUrl);
+    return;
+  }
+  if (scanned.rtmpUrl && !scanned.mediaUrl) {
+    await sendHtml(chatId, { text: 'کلید پخش زنده (rtmps) را فرستادی، ولی لینک فایل را نفرستادی — بدون فایل چیزی برای پخش نیست. لینک مستقیم فایل (mkv/mp4/webm) را هم بفرست تا همان را زنده پخش کنم.' });
+    return;
+  }
   const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
   if (!isGroup) {
     await sendHtml(chatId, { text: 'پخش گروهی فقط در گروه معنا دارد؛ در گروه بنویس /stream.' });
@@ -2698,11 +2887,12 @@ async function handleDocCommand(chatId, userId, args) {
 }
 
 async function handleGameCommand(chatId, userId, args) {
-  const genre = ((args || '').trim().split(/\s+/)[0] || 'runner').toLowerCase();
-  const title = `بازی ${genre}`;
+  const raw = ((args || '').trim().split(/\s+/)[0] || 'runner').toLowerCase();
+  const genre = games.normalizeGenre ? games.normalizeGenre(raw) : raw;
+  const title = genre === 'backgammon' ? 'تخته‌نرد' : `بازی ${genre}`;
   const outPath = path.join(os.tmpdir(), `mini-hermes-game-${Date.now()}.html`);
   fs.writeFileSync(outPath, games.buildGame(genre, title), 'utf8');
-  const v = await games.verifyGame(outPath, { mock: process.env.GAME_SMOKE_MOCK === '1' });
+  const v = await games.verifyGame(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
   if (!v.ok) {
     await sendHtml(chatId, { text: `بازی ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
     return;
@@ -2745,7 +2935,7 @@ async function handleSiteCommand(chatId, userId, args) {
   const title = (args || '').trim().split(/\s+/).slice(1).join(' ') || 'سایت من';
   const outPath = path.join(os.tmpdir(), `mini-hermes-site-${Date.now()}.html`);
   fs.writeFileSync(outPath, dev.buildSite(title, kind), 'utf8');
-  const v = await dev.verifySite(outPath, { mock: process.env.GAME_SMOKE_MOCK === '1' });
+  const v = await dev.verifySite(outPath, { mock: mocks.mockOn('GAME_SMOKE_MOCK') });
   if (!v.ok) {
     await sendHtml(chatId, { text: `سایت ساخته شد ولی تایید نشد: ${escapeHtml(v.error || '')}` });
     return;
@@ -2777,6 +2967,55 @@ async function userbotEnv() {
     });
     return out ? JSON.parse(out).env : null;
   } catch { return null; }
+}
+
+// v5: start the userbot stream daemon at boot, supervised. Only when
+// Telethon is installed AND a userbot session exists — otherwise log
+// plainly why group-call streaming is unavailable. Never auto-login,
+// never create a session. Skipped in test mode (mock flag set).
+async function startStreamDaemonIfReady() {
+  if (mocks.testMocksEnabled()) {
+    streamDaemonStatus = 'خاموش (حالت تست)';
+    console.log('[mini-hermes] stream daemon skipped: test mocks enabled');
+    return;
+  }
+  const env = await userbotEnv();
+  const pre = streamMod.streamDaemonPreconditions({
+    telethon: !!(env && env.telethon),
+    loggedIn: userbotLoggedIn(),
+    sidecarExists: fs.existsSync(path.join(__dirname, 'userbot', 'stream.py')),
+  });
+  if (!pre.ok) {
+    streamDaemonStatus = `غیرفعال — ${pre.reason}`;
+    console.log(`[mini-hermes] group-call streaming unavailable: ${pre.reason}`);
+    return;
+  }
+  streamDaemon = streamMod.startStreamDaemon({
+    onLog: (line) => console.log(`[mini-hermes] stream-daemon: ${line}`),
+  });
+  streamDaemonStatus = 'در حال اجرا';
+  console.log('[mini-hermes] stream daemon starting (userbot/stream.py --serve)');
+}
+
+// v5: one-line stream-daemon state for /status (live handle state when
+// the daemon was started, otherwise the plain start-time reason).
+function streamDaemonLine() {
+  if (streamDaemon) {
+    const st = streamDaemon.state;
+    if (st === 'running') return 'پخش گروهی (daemon): در حال اجرا';
+    if (st === 'failed') return 'پخش گروهی (daemon): از کار افتاد (تا راه‌اندازی دوبارهٔ ربات)';
+    return `پخش گروهی (daemon): ${st}`;
+  }
+  return `پخش گروهی (daemon): ${streamDaemonStatus}`;
+}
+
+// v5: one-line summary of the last recorded AI diagnosis for /status.
+function healDiagnosisLine() {
+  const d = heal.lastDiagnosis();
+  if (!d) return 'آخرین عیب‌یابی: هنوز عیب‌یابی‌ای ثبت نشده.';
+  const mins = Math.max(0, Math.floor((Date.now() - d.at) / 60000));
+  const when = mins === 0 ? 'همین حالا' : `${mins} دقیقه پیش`;
+  return `آخرین عیب‌یابی: ${escapeHtml(d.summary)} (${when})`;
 }
 
 // Userbot status + onboarding. v4: login happens IN CHAT (phone ->
@@ -3250,6 +3489,12 @@ async function handleCallbackQuery(cb) {
   // message (v3 edit-in-place), never a new one.
   if (parts[0] === 'quick') {
     const last = lastAiAnswer.get(userId) || '';
+    // v4.1: with no previous AI answer there is no topic — never send
+    // an empty prompt to the model (it hallucinates on nothing).
+    if (!last) {
+      await editHtml(chatId, msg.message_id, 'اول یک سوال بپرس تا چیزی برای خلاصه یا ترجمه باشد.', backHomeKeyboard());
+      return;
+    }
     const prompt = parts[1] === 'summarise' ? `خلاصه کن: ${last}`
       : parts[1] === 'translate' ? `این متن را به انگلیسی ترجمه کن: ${last}`
       : `سه ایده‌ی مرتبط با این موضوع بده: ${last}`;
@@ -3393,16 +3638,34 @@ async function handleCallbackQuery(cb) {
       return;
     }
     if (parts[1] === 'pause') {
+      // v4.1: an RTMP push has no pause — say so instead of a confusing
+      // controller error.
+      if (rtmpPushes.has(chatId)) {
+        await editHtml(chatId, msg.message_id, '► پخش زنده‌ی RTMP توقف موقت ندارد؛ برای توقف، دکمه‌ی توقف را بزن.', streamKeyboard());
+        return;
+      }
       const r = await ctrl.pause();
       await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `متوقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'resume') {
+      if (rtmpPushes.has(chatId)) {
+        await editHtml(chatId, msg.message_id, '► پخش زنده‌ی RTMP در حال پخش است؛ توقف موقت ندارد.', streamKeyboard());
+        return;
+      }
       const r = await ctrl.resume();
       await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `ادامه نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
     }
     if (parts[1] === 'stop') {
+      // v4.1: the same stop button ends an RTMP push too.
+      const push = rtmpPushes.get(chatId);
+      if (push) {
+        streamMod.stopRtmpPush(push.id);
+        rtmpPushes.delete(chatId);
+        await editHtml(chatId, msg.message_id, `► پخش زنده متوقف شد.\nفایل: <code>${escapeHtml(push.title)}</code>`, streamKeyboard());
+        return;
+      }
       const r = await ctrl.stop();
       await editHtml(chatId, msg.message_id, r.ok ? streamStatusText(ctrl) : `توقف نشد: ${escapeHtml(r.error || '')}`, streamKeyboard());
       return;
@@ -3510,12 +3773,26 @@ async function geminiStreamBody(messages, signal, model) {
   const keys = [GEMINI_API_KEY, GEMINI_API_KEY_2].filter(Boolean);
   const models = [];
   if (model) models.push(model);
-  else models.push(GEMINI_MODEL);
+  // v5: the startup probe's winner goes first — a probed-live strong model
+  // beats the configured default when the default was 503/404 at probe time.
+  else models.push(PROBED_PRIMARY || GEMINI_MODEL);
+  // v4.1: middle lane before lite — a 503 on the strong primary tries
+  // the other full flash model before falling to the weak lite lane.
+  if (!models.includes(GEMINI_MID_MODEL)) models.push(GEMINI_MID_MODEL);
   if (!models.includes(GEMINI_FALLBACK_MODEL)) models.push(GEMINI_FALLBACK_MODEL);
   let lastErr = new Error('GEMINI_API_KEY is not set');
   for (const m of models) {
     for (let i = 0; i < keys.length; i++) {
       let res;
+      // v5: 45 s first-byte timeout per attempt. The live probe showed a
+      // strong model can hang for 2 minutes without answering; without a
+      // timeout one overloaded lane stalls the whole chat call. The timer
+      // only covers the fetch (headers/first byte) — once the stream has
+      // started, the user's Stop button is the abort path, not the timer.
+      const ctrl = new AbortController();
+      const onCallerAbort = () => ctrl.abort();
+      if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
+      const firstByteTimer = setTimeout(() => ctrl.abort(), 45000);
       try {
         res = await fetch(`${GEMINI_BASE_URL}/chat/completions`, {
           method: 'POST',
@@ -3524,12 +3801,17 @@ async function geminiStreamBody(messages, signal, model) {
             authorization: `Bearer ${keys[i]}`,
           },
           body: JSON.stringify({ model: m, messages, stream: true }),
-          signal,
+          signal: ctrl.signal,
         });
       } catch (err) {
-        lastErr = err;
-        continue; // network error: try the next key
+        clearTimeout(firstByteTimer);
+        if (signal) signal.removeEventListener('abort', onCallerAbort);
+        lastErr = err.name === 'AbortError' && !(signal && signal.aborted)
+          ? new Error(`Gemini HTTP timeout (45s, ${m})`) : err;
+        continue; // network error / timeout: try the next key
       }
+      clearTimeout(firstByteTimer);
+      if (signal) signal.removeEventListener('abort', onCallerAbort);
       if (res.ok) {
         const isJson = (res.headers.get('content-type') || '').includes('application/json');
         return { stream: res.body, isJson };
@@ -3932,6 +4214,43 @@ async function convertFile(userId, chatId, file, instruction) {
 // Shared streaming answer: status message (Xscape phases) -> throttled
 // plain edits -> final formatted edit + quick-action buttons.
 // Returns the final answer text ('' on failure/cancel).
+// v5 anti-fake: tools that really ran during the current AI turn,
+// per user. Marked by the real tool steps that can precede an AI
+// answer in the same turn (file download in handleFileMessage,
+// ffmpeg frame extraction in aiAnalyseVideo). takeTurnTools drains
+// the list, so a tool never leaks into the next turn. The free-text
+// path runs NO tools at all, so its list is empty by construction —
+// exactly the case the flag must catch.
+const turnTools = new Map(); // userId -> string[]
+function markTurnTool(userId, name) {
+  if (!name) return;
+  const list = turnTools.get(userId) || [];
+  if (!list.includes(name)) list.push(name);
+  turnTools.set(userId, list);
+}
+function takeTurnTools(userId) {
+  const list = turnTools.get(userId) || [];
+  turnTools.delete(userId);
+  return list;
+}
+
+// Last user text of a messages array (string content, or text parts
+// of a multimodal content array). Used for the anti-fake question:
+// did the user actually ask for a file/task action?
+function lastUserTextOf(messages) {
+  if (!Array.isArray(messages)) return '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') continue;
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) {
+      return m.content.filter((p) => p && p.type === 'text').map((p) => p.text || '').join('\n');
+    }
+    return '';
+  }
+  return '';
+}
+
 async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
   const aiTaskId = `a${Date.now()}-${++taskCounter}`;
   const aborter = new AbortController();
@@ -3982,6 +4301,9 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     try { await tg('editMessageText', { chat_id: chatId, message_id: messageId, text }); } catch (err) { console.log('[mini-hermes] editMessageText failed:', err.message); }
   };
   let answer = '';
+  // v5 anti-fake: which real tools ran in this turn (explicit opt
+  // wins; otherwise drain the per-turn tracker).
+  const toolsUsed = Array.isArray(opts.toolsUsed) ? opts.toolsUsed : takeTurnTools(userId);
   try {
     const { stream, isJson } = await geminiStreamBody(messages, aborter.signal, model);
     phaseIdx = 1;
@@ -4012,15 +4334,20 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     }
     if (aiTask.cancelled) { await editPlain(UI_TEXT.cancelled); return ''; }
     if (!answer.trim()) { await editPlain(UI_TEXT.aiEmpty); return ''; }
-    // Final edit: full HTML formatting + quick-action buttons.
-    const finalText = formatFinalAnswer(answer);
+    // Final edit: v5 anti-fake flag first — appends one honest line
+    // when the answer claims a file/action is done but no tool ran
+    // in this turn and the user asked for a file/task action — then
+    // full HTML formatting + quick-action buttons. The flagged text
+    // is also what is returned/stored, so history stays honest.
+    const flaggedAnswer = work.flagUnverifiedClaims(answer, toolsUsed, work.askedForFileAction(lastUserTextOf(messages)));
+    const finalText = formatFinalAnswer(flaggedAnswer);
     const keyboard = opts.noQuickActions ? undefined : nextStepsKeyboard('chat');
     try {
       await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: finalText, parse_mode: 'HTML', ...(keyboard ? { reply_markup: keyboard } : {}) });
     } catch (err) {
-      await editPlain(stripHtmlTags(answer));
+      await editPlain(stripHtmlTags(flaggedAnswer));
     }
-    return answer;
+    return flaggedAnswer;
   } catch (err) {
     clearInterval(phaseTimer);
     if (aiTask.cancelled || err.name === 'AbortError') {
@@ -4028,12 +4355,29 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
       return '';
     }
     console.log('[mini-hermes] AI failed:', err.message);
+    // v5: an exhausted AI call means the probed primary may have gone
+    // stale (overload moves during the day) — re-probe in the background,
+    // at most once per 30 minutes, so the next call uses a live model.
+    if (!MODEL_PROBE.lastReprobeAt || Date.now() - MODEL_PROBE.lastReprobeAt > 30 * 60 * 1000) {
+      MODEL_PROBE.lastReprobeAt = Date.now();
+      probeModels().catch((e) => console.log('[mini-hermes] re-probe failed:', e.message));
+    }
     const m = err.message || '';
     // v4: every AI failure names its exact cause in plain Persian
     // (heal.classifyError is the single source of truth for the kind).
     // The bare generic ERROR_LINE is only a last resort, and even then
     // it carries the underlying reason with it.
     const kind = heal.classifyError(err).kind;
+    // v5: diagnose the exhausted failure for real (every model x key
+    // lane already tried) and record it — /status shows the summary.
+    heal.recordDiagnosis(
+      [{ step: 'تماس با هوش مصنوعی (همهٔ مدل‌ها و کلیدها)', ok: false, detail: (err.message || kind).slice(0, 200) }],
+      kind === 'ai-auth'
+        ? 'یک کلید تازهٔ هوش مصنوعی لازم است.'
+        : kind === 'ai-429'
+          ? 'چند دقیقه صبر کن و پیامت را دوباره بفرست.'
+          : 'پیامت را دوباره بفرست؛ اگر باز هم نشد، بگو چه کار می‌خواستی بکنی.',
+    );
     const text = m.includes('429') || kind === 'ai-429' ? UI_TEXT.quotaExhausted
       : (m.includes('401') || m.includes('403')) || kind === 'ai-auth' ? UI_TEXT.keysInvalid
       : m.includes('GEMINI_API_KEY is not set') ? UI_TEXT.keysMissing
@@ -4107,6 +4451,7 @@ async function aiAnalyseVideo(userId, chatId, file, instruction) {
       frames.push(framePath);
     } catch { /* skip frame */ }
   }
+  if (frames.length) markTurnTool(userId, 'ffmpeg'); // v5 anti-fake: real ffmpeg ran in this turn
   const parts = [{ type: 'text', text: instruction }];
   for (const fp of frames) {
     parts.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fs.readFileSync(fp).toString('base64')}` } });
@@ -4322,7 +4667,7 @@ async function analyseFile(userId, chatId, file, instruction) {
     }
     if (/وکال|صدای خواننده/.test(ins)) {
       const outDir = path.join(os.tmpdir(), `mini-hermes-vocals-${Date.now()}`);
-      const r = await audio.isolateVocals(file.path, outDir, { mock: process.env.DEMUCS_MOCK === '1' });
+      const r = await audio.isolateVocals(file.path, outDir, { mock: mocks.mockOn('DEMUCS_MOCK') });
       if (!r.ok) { await sendHtml(chatId, { text: `جداسازی وکال نشد: ${escapeHtml(r.error || '')}` }); return; }
       await sendTelegramFile('sendAudio', chatId, r.vocals, 'vocals.wav', `وکال جدا شد (${r.mock ? 'تست' : r.model || 'Demucs'}) — ${Math.round(r.duration_sec || 0)} ثانیه`);
       return;
@@ -4494,6 +4839,7 @@ async function handleFileMessage(msg, instruction, opts = {}) {
     await editHtml(chatId, ack.message_id, `<b>❏ ${escapeHtml(info.name)}</b>\nدانلود فایل نشد: ${escapeHtml(err.message)}`);
     return true;
   }
+  markTurnTool(userId, 'download'); // v5 anti-fake: a real tool ran in this turn
   // The working file replaces the previous one (old file deleted).
   const prev = lastFile.get(userId);
   if (prev && prev.path !== destPath) { try { fs.unlinkSync(prev.path); } catch { /* ignore */ } }
@@ -4600,49 +4946,136 @@ async function tryBareCityWeather(chatId, userId, cleanText) {
   return false;
 }
 
-// v4: a free-text stream request ("اینو استریم کن" + link) either starts
-// a real stream or says exactly what is missing — never a generic error.
-async function handleFreeTextStream(chatId, userId, sr, msg) {
-  const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
-  if (!isGroup) {
-    await sendHtml(chatId, { text: 'پخش گروهی فقط در گروه معنا دارد؛ در گروه لینک فایل را بفرست یا بنویس «پخش کن».' });
-    return;
+// v4.1 — commands cancel every pending prompt: a slash command is
+// NEVER consumed as the answer to a pending question. (Proven
+// 2026-12-01: /start was swallowed by a pending state and answered
+// with the game-genre question instead of the welcome card — the
+// weather/currency prompt checks had no '/' guard.) Login flows keep
+// their own blocks below (they must close their sessions); this only
+// clears the prompt sets, which need no cleanup.
+function clearPendingPrompts(userId) {
+  awaitingWeatherCity.delete(userId);
+  awaitingCurrency.delete(userId);
+  awaitingBrowserUrl.delete(userId);
+  awaitingEdit.delete(userId);
+  awaitingSync.delete(userId);
+  pendingGif.delete(userId);
+}
+
+// v4.1 — URL scan without intent words: for explicit contexts (/stream
+// command, a bare rtmps:// key) the links alone are the request.
+const RTMP_URL_RE = /rtmps?:\/\/[^\s<>"'()]+/gi;
+const HTTP_URL_RE = /https?:\/\/[^\s<>"'()]+/gi;
+function scanStreamUrls(text) {
+  const t = String(text || '');
+  const clean = (u) => u.replace(/[.,;!?)\]}»]+$/, '');
+  const rtmps = (t.match(RTMP_URL_RE) || []).map(clean);
+  const https = (t.match(HTTP_URL_RE) || []).map(clean);
+  const mediaUrl = https.find((u) => /\.(mkv|mp4|webm)(\?[^#\s]*)?(#\S*)?$/i.test(u)) || null;
+  const m = mediaUrl && mediaUrl.match(/\.(mkv|mp4|webm)/i);
+  return { mediaUrl, rtmpUrl: rtmps[0] || null, kind: m ? m[1].toLowerCase() : (rtmps.length ? 'rtmp' : null) };
+}
+
+// v4.1 — active RTMP-ingest pushes: chatId -> { id, file, title, startedAt }.
+const rtmpPushes = new Map();
+
+// v4.1 — RTMP-ingest flow: download the media file for real, then push
+// it with ffmpeg to the Telegram live-stream ingest key. Works in DM
+// AND in groups, with NO userbot login (the key itself is the
+// destination). Reports each real stage; never claims "live" before
+// ffmpeg is actually pushing.
+async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
+  const masked = streamMod.maskRtmpUrl(rtmpUrl);
+  const status = await sendHtml(chatId, { text: `► پخش زنده — در حال دانلود فایل…\n<code>${escapeHtml(masked)}</code>` });
+  const statusId = status && status.message_id;
+  const editStatus = async (text, markup) => {
+    if (statusId) await editHtml(chatId, statusId, text, markup);
+    else await sendHtml(chatId, { text, reply_markup: markup });
+  };
+  // Stop any previous RTMP push in this chat first.
+  const prev = rtmpPushes.get(chatId);
+  if (prev) {
+    streamMod.stopRtmpPush(prev.id);
+    rtmpPushes.delete(chatId);
   }
-  const env = await userbotEnv();
-  const loggedIn = userbotLoggedIn();
-  if (!loggedIn || !env || !env.telethon) {
-    await sendHtml(chatId, { text: streamMod.streamRequestReply({ loggedIn, env: env || {}, url: sr.url, kind: sr.kind }) });
-    return;
-  }
-  if (!sr.url) {
-    await sendHtml(chatId, { text: UI_TEXT.streamAskFile });
-    return;
-  }
-  if (sr.kind === 'rtmp') {
-    // An rtmps:// ingest key alone carries no media: the file is what
-    // plays. RTMP-ingest streaming is not built yet (v5).
-    await sendHtml(chatId, { text: 'لینک rtmps به‌تنهایی فایل نیست — کلید پخش زنده‌ی تلگرام است و بدون فایل چیزی برای پخش نیست. لینک فایل (mkv/mp4) را هم بفرست تا همان را در تماس گروهی پخش کنم. (پخش مستقیم با کلید RTMP هنوز ساخته نشده و برای نسخه‌ی ۵ است.)' });
-    return;
-  }
-  // Ready: download the file for real, then start the controller.
-  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-hermes-stream-'));
-  const dl = await media.downloadMedia(sr.url, outDir, {});
-  if (!dl.ok || !dl.out || !fs.existsSync(dl.out)) {
-    await sendHtml(chatId, { text: `دانلود لینک نشد: ${escapeHtml((dl && dl.error) || 'فایل ساخته نشد')}` });
-    return;
-  }
-  const ctrl = streamControllerFor(chatId);
-  const r = await ctrl.start(chatId, dl.out, path.basename(dl.out));
-  if (!r.ok) {
-    if (r.fallback === 'file') {
-      await sendHtml(chatId, { text: UI_TEXT.streamFallbackFile });
-      await sendTelegramFile('sendVideo', chatId, dl.out, path.basename(dl.out));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-hermes-rtmp-'));
+  let dl = await streamMod.downloadDirectFile(mediaUrl, outDir);
+  if (!dl.ok) {
+    // Direct curl failed — try yt-dlp (it handles more URL shapes).
+    const dl2 = await media.downloadMedia(mediaUrl, outDir, {});
+    if (dl2.ok && dl2.out && fs.existsSync(dl2.out)) dl = { ok: true, out: dl2.out, bytes: fs.statSync(dl2.out).size };
+    else {
+      await editStatus(`دانلود فایل نشد.\n• مستقیم: ${escapeHtml(dl.error || '')}\n• yt-dlp: ${escapeHtml((dl2 && dl2.error) || '')}`);
       return;
     }
-    await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
+  }
+  if (!dl.out || !fs.existsSync(dl.out)) {
+    await editStatus('دانلود فایل نشد: فایل ساخته نشد.');
     return;
   }
-  await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+  const sizeMb = (dl.bytes || fs.statSync(dl.out).size || 0) / 1048576;
+  await editStatus(`► پخش زنده — فایل دانلود شد (${sizeMb.toFixed(1)} مگابایت)، در حال اتصال به پخش زنده…\n<code>${escapeHtml(masked)}</code>`);
+  const push = await streamMod.startRtmpPush(dl.out, rtmpUrl);
+  if (!push.ok) {
+    await editStatus(`پخش زنده شروع نشد: ${escapeHtml(push.error || '')}\n<code>${escapeHtml(masked)}</code>`);
+    return;
+  }
+  const title = path.basename(dl.out);
+  rtmpPushes.set(chatId, { id: push.id, file: dl.out, title, startedAt: Date.now() });
+  await editStatus(`► پخش زنده شروع شد — در حال پخش است.\nفایل: <code>${escapeHtml(title)}</code> (${sizeMb.toFixed(1)} مگابایت)\nمقصد: <code>${escapeHtml(masked)}</code>\nبرای توقف، دکمه‌ی توقف را بزن.`, streamKeyboard());
+}
+
+// v4: a free-text stream request ("اینو استریم کن" + link) either starts
+// a real stream or says exactly what is missing — never a generic error.
+// v4.1: RTMP ingest works in DM and in groups with no login; the
+// userbot voice-chat path stays only for media-without-a-key in groups.
+async function handleFreeTextStream(chatId, userId, sr, msg) {
+  const isGroup = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
+  // NOTE: mediaUrl comes ONLY from sr.mediaUrl — sr.url is the legacy
+  // first-URL field (an rtmp key when there is no media link) and must
+  // never be treated as a downloadable file.
+  const mediaUrl = sr.mediaUrl || null;
+  const rtmpUrl = sr.rtmpUrl || null;
+  if (rtmpUrl && mediaUrl) {
+    await startRtmpFlow(chatId, mediaUrl, rtmpUrl);
+    return;
+  }
+  if (rtmpUrl && !mediaUrl) {
+    await sendHtml(chatId, { text: 'کلید پخش زنده (rtmps) را فرستادی، ولی لینک فایل را نفرستادی — بدون فایل چیزی برای پخش نیست. لینک مستقیم فایل (mkv/mp4/webm) را هم بفرست تا همان را زنده پخش کنم.' });
+    return;
+  }
+  if (mediaUrl && !rtmpUrl) {
+    if (!isGroup) {
+      await sendHtml(chatId, { text: 'لینک فایل را فرستادی. برای پخش زنده بدون یوزربات، لینک rtmps پخش زنده‌ی تلگرام را هم بفرست (همان کلیدی که تلگرام برای «پخش زنده» می‌دهد)؛ یا در گروه بنویس «پخش کن» تا از راه یوزربات پخش کنم.' });
+      return;
+    }
+    const env = await userbotEnv();
+    const loggedIn = userbotLoggedIn();
+    if (!loggedIn || !env || !env.telethon) {
+      await sendHtml(chatId, { text: streamMod.streamRequestReply({ loggedIn, env: env || {}, url: sr.url, kind: sr.kind }) });
+      return;
+    }
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-hermes-stream-'));
+    const dl = await media.downloadMedia(mediaUrl, outDir, {});
+    if (!dl.ok || !dl.out || !fs.existsSync(dl.out)) {
+      await sendHtml(chatId, { text: `دانلود لینک نشد: ${escapeHtml((dl && dl.error) || 'فایل ساخته نشد')}` });
+      return;
+    }
+    const ctrl = streamControllerFor(chatId);
+    const r = await ctrl.start(chatId, dl.out, path.basename(dl.out));
+    if (!r.ok) {
+      if (r.fallback === 'file') {
+        await sendHtml(chatId, { text: UI_TEXT.streamFallbackFile });
+        await sendTelegramFile('sendVideo', chatId, dl.out, path.basename(dl.out));
+        return;
+      }
+      await sendHtml(chatId, { text: `پخش نشد: ${escapeHtml(r.error || '')}` });
+      return;
+    }
+    await sendHtml(chatId, { text: streamStatusText(ctrl), reply_markup: streamKeyboard() });
+    return;
+  }
+  await sendHtml(chatId, { text: UI_TEXT.streamAskFile });
 }
 
 // Answer flow: local commands first, then placeholder reply -> stream ->
@@ -4682,6 +5115,10 @@ async function handleTrigger(hit) {
     }
     return; // bare mention with nothing to answer
   }
+
+  // v4.1 — a slash command cancels every pending prompt FIRST, so no
+  // pending question can swallow it (see clearPendingPrompts).
+  if (cleanText.startsWith('/')) clearPendingPrompts(userId);
 
   // Approval-card Edit: the next message replaces the pending detail.
   if (awaitingEdit.has(userId) && !cleanText.startsWith('/')) {
@@ -4790,6 +5227,7 @@ async function handleTrigger(hit) {
   const liveIntent = live.classifyLiveIntent(cleanText);
   if (liveIntent) {
     if (liveIntent.kind === 'dollar') { await handleLiveDollar(chatId, userId); return; }
+    if (liveIntent.kind === 'gold') { await handleLiveGold(chatId, userId); return; }
     if (liveIntent.kind === 'weather') { await handleLiveWeather(chatId, userId, liveIntent.city || 'تهران'); return; }
     if (liveIntent.kind === 'news') { await handleLiveNews(chatId, userId, liveIntent.topic || 'ایران'); return; }
     if (liveIntent.kind === 'search') { await handleLiveSearch(chatId, userId, liveIntent.query); return; }
@@ -4851,8 +5289,17 @@ async function handleTrigger(hit) {
     await handleMusic(chatId, userId, cleanText);
     return;
   }
-  if (/بازی بساز/.test(cleanText)) {
-    const genre = cleanText.replace(/.*بازی بساز\s*/, '').split(/\s+/)[0] || 'runner';
+  // v4.1 — game builds are real work, never refused: any "build a game"
+  // phrasing routes here (proven 2026-12-01: "یه backgammon درست کن"
+  // fell through to the AI, which hallucinated "ابزار نصب نیست").
+  if (/بازی بساز|بازی.*(درست کن|بساز)|backgammon|تخته‌نرد|تخته نرد/i.test(cleanText)) {
+    let genre = 'runner';
+    if (/backgammon|تخته‌نرد|تخته نرد/i.test(cleanText)) genre = 'backgammon';
+    else {
+      const after = cleanText.replace(/.*بازی بساز\s*/, '').split(/\s+/)[0] || '';
+      const g = games.normalizeGenre ? games.normalizeGenre(after) : after.toLowerCase();
+      if (g) genre = g;
+    }
     await handleGameCommand(chatId, userId, genre);
     return;
   }
@@ -4962,6 +5409,14 @@ async function handleTrigger(hit) {
     // (b) Stream request (intent + optional link).
     const streamReq = streamMod.parseStreamRequest(cleanText);
     if (streamReq) { await handleFreeTextStream(chatId, userId, streamReq, msg); return; }
+    // (b2) v4.1 — a bare rtmps:// key (no intent words) is still a
+    // stream request: it must never fall through to the AI, which
+    // hallucinates on bare links (proven 2026-12-01: "دعوتت دارم").
+    const scanned = scanStreamUrls(cleanText);
+    if (scanned.rtmpUrl) {
+      await handleFreeTextStream(chatId, userId, { intent: true, url: scanned.mediaUrl, mediaUrl: scanned.mediaUrl, rtmpUrl: scanned.rtmpUrl, kind: scanned.kind }, msg);
+      return;
+    }
     // (c) Price question about a non-dollar currency.
     if (/قیمت|چنده|چقدره|نرخ/.test(cleanText)) {
       const curWord = cleanText.split(/\s+/).map((w) => currency.resolveCurrency(w.replace(/[؟?.,!]+$/g, ''))).find(Boolean)
@@ -5170,6 +5625,7 @@ async function pollLoop() {
 
 function shutdown() {
   quota.closeSession(); // flush the last minutes into usage.json
+  if (streamDaemon) { try { streamDaemon.stop(); } catch { /* ignore */ } } // v5: stop the stream daemon
   if (!polling) return;
   polling = false;
   console.log('[mini-hermes] stopping…');
@@ -5179,6 +5635,7 @@ process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
 (async () => {
+  mocks.warnStrayMockVars(); // v5: loud warning when a mock var is set without the test flag
   console.log(`[mini-hermes] skills: ${SKILLS.count} files, tools: ${JSON.stringify(TOOLS)}, memory file: ${MEMORY_FILE}`);
   await initIdentity();
   if (BOT_TOKEN) {
@@ -5190,6 +5647,12 @@ process.on('SIGINT', shutdown);
     }
   }
   console.log(`[mini-hermes] polling started (getUpdates, long polling, timeout ${POLL_TIMEOUT}s)`);
+  // v5: probe the brain BEFORE serving — up to 60 s; polling starts after,
+  // so messages sent during the probe queue on Telegram and are not lost.
+  try { await probeModels(); } catch (err) { console.log('[mini-hermes] model probe crashed:', err.message); }
+  // v5: re-probe every 6 h — model overload moves during the day and a
+  // boot-time verdict goes stale. Never per message.
+  setInterval(() => { probeModels().catch((e) => console.log('[mini-hermes] scheduled re-probe failed:', e.message)); }, 6 * 60 * 60 * 1000).unref();
   quota.startSession();
   setInterval(() => quota.heartbeat(), quota.HEARTBEAT_MS).unref();
   // Re-arm reminders + watchers saved from the previous run (they only
@@ -5200,5 +5663,6 @@ process.on('SIGINT', shutdown);
   } catch (err) {
     console.log('[mini-hermes] scheduler re-arm failed:', err.message);
   }
+  await startStreamDaemonIfReady(); // v5: supervised `stream.py --serve` when Telethon + session exist
   await pollLoop();
 })();
