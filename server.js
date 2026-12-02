@@ -7368,8 +7368,17 @@ async function handleTrigger(hit) {
     // (b2) v4.1 — a bare rtmps:// key (no intent words) is still a
     // stream request: it must never fall through to the AI, which
     // hallucinates on bare links (proven 2026-12-01: "دعوتت دارم").
+    // v6.4 — a bare media-file link is one too. The rtmps key may
+    // already be pending from an earlier message (the bot asked for
+    // the file link), and handleFreeTextStream completes that pair;
+    // without this the link fell through to JellyKit, which misread
+    // the URL as a unit conversion (proven 2026-12-02 03:34: a .mkv
+    // link alone got "واحد ... را نمی‌شناسم"). With no key pending,
+    // handleFreeTextStream asks for the key (DM) or uses the userbot
+    // path (group) — a bare media link never reaches the AI or
+    // JellyKit either way.
     const scanned = scanStreamUrls(cleanText);
-    if (scanned.rtmpUrl) {
+    if (scanned.rtmpUrl || scanned.mediaUrl) {
       await handleFreeTextStream(chatId, userId, { intent: true, url: scanned.mediaUrl, mediaUrl: scanned.mediaUrl, rtmpUrl: scanned.rtmpUrl, kind: scanned.kind }, msg);
       return;
     }

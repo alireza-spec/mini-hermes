@@ -998,7 +998,16 @@ function normalizeDigits(s) {
 
 function parseUnitRequest(rawText) {
   const text = normalizeDigits(rawText);
-  const m = text.match(/([\d.,]+)\s*([^\s]+)\s*(?:به|to)\s*([^\s؟?.,!]+)/);
+  // v6.4 — a message carrying a link is never a unit conversion.
+  // Proven 2026-12-02 03:34: a bare .mkv file link was read as
+  // "3 <host> to <path>" — the "to" inside ".top" matched and the
+  // digits in the hostname supplied the value — and the user got
+  // "واحد ... را نمی‌شناسم" instead of the stream flow. Links and
+  // media-file names fall through to the stream/AI handlers.
+  if (/https?:\/\/|rtmps?:\/\//i.test(text) || /\.(mkv|mp4|webm)\b/i.test(text)) return null;
+  // "to" must be a word of its own — the bare substring also matched
+  // inside "top" / "total" / "photo" and similar words.
+  const m = text.match(/([\d.,]+)\s*([^\s]+)\s*(?:به|\bto\b)\s*([^\s؟?.,!]+)/);
   if (!m) return null;
   const value = parseFloat(m[1].replace(',', '.'));
   if (!Number.isFinite(value)) return null;
