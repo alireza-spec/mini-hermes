@@ -316,17 +316,26 @@ async function probeFallbackLanes() {
   const lanes = aifallback.providers();
   FALLBACK_PROBE.ran = true;
   FALLBACK_PROBE.at = new Date().toISOString();
-  // v6.4 lanes: eight lanes, most of them slow (14–25 s/call) — probe
-  // them in PARALLEL, or the startup probe serializes to ~3 minutes.
-  // OneAI allows only one concurrent request, but the probe makes
-  // exactly one OneAI call, so there is no clash. callProvider never
-  // throws, so Promise.all cannot reject here.
-  FALLBACK_PROBE.lanes = await Promise.all(lanes.map(async (p) => {
+  // v6.4 lanes: eight keyed lanes, most of them slow (14–25 s/call)
+  // — probe them in PARALLEL, or the startup probe serializes to
+  // ~3 minutes. OneAI allows only one concurrent request, but the
+  // probe makes exactly one OneAI call, so there is no clash.
+  // BlockRun (keyless, LAST lane) is probed alongside them: one
+  // model only, one attempt, so a flaky free capacity cannot stretch
+  // the startup probe. callProvider/blockrunText never throw, so
+  // Promise.all cannot reject here.
+  const laneProbes = lanes.map(async (p) => {
     const started = Date.now();
     const r = await aifallback.callProvider(p, [{ role: 'user', content: 'pong' }], { timeoutMs: 12000, maxTokens: 10 });
     return { provider: p.name, model: p.model, ok: r.ok, ms: Date.now() - started, error: r.ok ? null : r.error };
-  }));
-  console.log(`[mini-hermes] fallback probe: ${lanes.length ? FALLBACK_PROBE.lanes.map((l) => `${l.provider}:${l.ok ? 'ok' : 'fail'}`).join(', ') : 'no fallback lanes configured'}`);
+  });
+  laneProbes.push((async () => {
+    const started = Date.now();
+    const r = await aifallback.blockrunText([{ role: 'user', content: 'pong' }], { timeoutMs: 12000, probe: true });
+    return { provider: 'blockrun', model: r.model || 'auto', ok: r.ok, ms: Date.now() - started, error: r.ok ? null : r.error };
+  })());
+  FALLBACK_PROBE.lanes = await Promise.all(laneProbes);
+  console.log(`[mini-hermes] fallback probe: ${FALLBACK_PROBE.lanes.length ? FALLBACK_PROBE.lanes.map((l) => `${l.provider}:${l.ok ? 'ok' : 'fail'}`).join(', ') : 'no fallback lanes configured'}`);
   return FALLBACK_PROBE;
 }
 // Only these Telegram user ids may use the bot (the three Hermes people).
@@ -5250,7 +5259,7 @@ async function geminiStreamBody(messages, signal, model, opts = {}) {
 // v6.4: non-Gemini fallback for the chat path — tried ONLY after every
 // Gemini lane in geminiStreamBody has failed. Order: TokenRouter (the
 // user's picked fallback) → Groq → OpenRouter (aifallback) → Pollinations
-// (no key, last resort). Returns { ok, text, lane, tried } or
+// (no key) → BlockRun (no key, LAST). Returns { ok, text, lane, tried } or
 // { ok:false, tried, lanesConfigured } naming each lane and its failure
 // — never an invented answer.
 async function tryFallbackLanes(messages, opts = {}) {
@@ -5272,6 +5281,16 @@ async function tryFallbackLanes(messages, opts = {}) {
     tried.push(`Pollinations: ${poll.error}`);
   } catch (err) {
     tried.push(`Pollinations: ${String(err.message || err).slice(0, 120)}`);
+  }
+  // v6.4 BlockRun: keyless LAST lane, after Pollinations — no key, no
+  // secret; free capacity is flaky, so a failure here just ends the
+  // chain and the caller reports the whole tried list (BlockRun named).
+  try {
+    const br = await aifallback.blockrunText(messages, { timeoutMs });
+    if (br.ok) return { ok: true, text: br.text, lane: 'blockrun', tried, lanesConfigured };
+    tried.push(`BlockRun: ${br.error}`);
+  } catch (err) {
+    tried.push(`BlockRun: ${String(err.message || err).slice(0, 120)}`);
   }
   return { ok: false, tried, lanesConfigured };
 }

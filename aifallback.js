@@ -13,7 +13,11 @@
 //
 // CHAIN ORDER (user order 2026-12-02; providers() returns this order):
 //   Gemini lanes → TokenRouter → Groq → FreeModel → LiteRouter →
-//   Gonka → OpenRouter → Inception mercury → OneAI → Pollinations.
+//   Gonka → OpenRouter → Inception mercury → OneAI → Pollinations
+//   → BlockRun (LAST — keyless, after Pollinations).
+//   providers() lists only the KEYED lanes; Pollinations and BlockRun
+//   are keyless and are tried by the callers (ai.js aiText() and
+//   server.js tryFallbackLanes) after aiTextFallback, in that order.
 //   - TokenRouter: POST https://api.tokenrouter.com/v1/chat/completions,
 //     Bearer TOKENROUTER_API_KEY, model deepseek/deepseek-v4.1-flash-1017-free
 //     (free DeepSeek lane; key in Codespaces secrets as TOKENROUTER_API_KEY,
@@ -66,6 +70,21 @@
 //     req/day + 3M tokens/account, ONE concurrent request (a second
 //     concurrent call → 429 free_lane_busy). A 429/models_busy from
 //     OneAI is a lane failure that falls through — never a retry loop.
+//   - BlockRun: POST https://blockrun.ai/api/v1/chat/completions,
+//     NO key, NO wallet, NO signup — NO Authorization header at all.
+//     The LAST lane, AFTER Pollinations (user order 2026-12-02).
+//     The free-model list is fetched live from GET /models (input
+//     AND output price 0), tried in preference order (Bolt first —
+//     it answered correct Persian live 2026-12-02). A
+//     FREE_MODEL_FAILED answer retries the SAME model once, then
+//     moves to the next model; a 429 is a per-IP rate limit — back
+//     off, no retry. A 200 whose model field differs from the
+//     requested model is accepted (the gateway substitutes models).
+//     Reasoning models burn tokens thinking, so max_tokens is at
+//     least 1024. Free capacity exhausts often (probe 2026-12-02:
+//     Ultra + Glimmer FREE_MODEL_FAILED at probe time). Free-tier
+//     terms allow the host to use prompts for service improvement —
+//     no sensitive data, same rule as the other free lanes.
 //
 // All lanes are slow from this VM (14–25 s/call) — they are fallbacks,
 // not primaries. A lane that hangs must time out and fall through:
@@ -93,6 +112,30 @@ const LITEROUTER_BASE = (process.env.AIFALLBACK_LITEROUTER_BASE || 'https://api.
 const GONKA_BASE = (process.env.AIFALLBACK_GONKA_BASE || 'https://api.gonkarouter.io/v1').replace(/\/$/, '');
 const INCEPTION_BASE = (process.env.AIFALLBACK_INCEPTION_BASE || 'https://api.inceptionlabs.ai/v1').replace(/\/$/, '');
 const ONEAI_BASE = (process.env.AIFALLBACK_ONEAI_BASE || 'https://api.oneaiapikey.com/v1').replace(/\/$/, '');
+const BLOCKRUN_BASE = (process.env.AIFALLBACK_BLOCKRUN_BASE || 'https://blockrun.ai/api/v1').replace(/\/$/, '');
+// BlockRun preference order (user order 2026-12-02, live probe):
+// Bolt answered correct Persian live; Nano Omni + Ultra are
+// reasoning models (they need the big max_tokens below). This list
+// is the PREFERENCE used to sort the live free list from GET
+// /models, and the FALLBACK when that fetch fails — it is not a
+// hardcoded catalog: the /models list is fetched live first.
+// Never hardcode one model id as "the" model — the free lineup
+// changes and capacity moves between models.
+const BLOCKRUN_PREFERENCE = [
+  'nvidia/nemotron-3.5-bolt',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'nvidia/nemotron-3-ultra-550b',
+  'nvidia/muse-glimmer-30b',
+  'nvidia/minimax-m3.1-flash',
+  'nvidia/nemotron-3.5-lightning',
+  'nvidia/nemotron-3-super-120b',
+];
+// Reasoning models burn tokens thinking before answering — a small
+// cap returns an empty reply (probe 2026-12-02: Nano Omni ate a
+// 20-token budget and came back empty). 1024 leaves room for
+// thinking + answer.
+const BLOCKRUN_MAX_TOKENS = 1024;
+const BLOCKRUN_MODELS_TTL_MS = 10 * 60 * 1000;
 // Groq default (2026-12-02): openai/gpt-oss-120b — proven on the
 // user's key, fastest lane. llama-3.3-70b-versatile is NOT served by
 // this key (404) and must never be the default again.
@@ -227,6 +270,15 @@ function keyStatus() {
           ? 'کلید OneAI تنظیم شده است.'
           : 'کلید OneAI تنظیم نشده — کلید را در Codespaces secrets با نام ONEAI_API_KEY بگذار.',
       },
+      {
+        // BlockRun: keyless — no env var at all, configured always.
+        // envVar/modelEnvVar are null on purpose: there is nothing
+        // to set, and missing-keys reporting must never name a
+        // BlockRun env var.
+        provider: 'BlockRun', envVar: null, configured: true,
+        model: 'auto — free list from /models', modelEnvVar: null,
+        hint: 'BlockRun بدون کلید است — همیشه فعال؛ مدل‌های رایگان از blockrun.ai/api/v1/models خوانده می‌شوند.',
+      },
     ],
   };
 }
@@ -325,10 +377,145 @@ async function aiTextFallback(messages, opts = {}) {
   return { ok: false, error: `مسیرهای جایگزین هوش مصنوعی جواب ندادند: ${tried.join('؛ ')}`, tried };
 }
 
+// ---------- BlockRun (keyless LAST lane, after Pollinations) ----------
+
+// A /models entry is free only when its input AND output pricing are
+// both 0. The shape is read tolerantly (pricing.prompt/completion,
+// pricing.input/output, top-level input_price/output_price, or a
+// flat price) — an entry with no pricing info at all is NOT free:
+// only confirmed-free models are tried, and an empty free list
+// falls back to the preference list below.
+function blockrunIsFree(m) {
+  if (!m || typeof m !== 'object') return false;
+  const num = (v) => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
+  const p = m.pricing;
+  if (typeof p === 'number') return p === 0;
+  if (p && typeof p === 'object') {
+    const prompt = num(p.prompt ?? p.input ?? p.input_price);
+    const completion = num(p.completion ?? p.output ?? p.output_price);
+    if (!Number.isNaN(prompt) && !Number.isNaN(completion)) return prompt === 0 && completion === 0;
+  }
+  const ip = num(m.input_price ?? m.inputPrice);
+  const op = num(m.output_price ?? m.outputPrice);
+  if (!Number.isNaN(ip) && !Number.isNaN(op)) return ip === 0 && op === 0;
+  if (typeof m.price === 'number') return m.price === 0;
+  return false;
+}
+
+// Sort free model ids by the preference order; models outside the
+// preference list go after it, in /models order (stable sort keeps
+// their relative order).
+function sortBlockrunModels(ids) {
+  const rank = (id) => { const i = BLOCKRUN_PREFERENCE.indexOf(id); return i === -1 ? BLOCKRUN_PREFERENCE.length : i; };
+  return [...ids].sort((a, b) => rank(a) - rank(b));
+}
+
+// The /models list is cached for 10 minutes: every fallthrough
+// re-fetching it would add a round trip per call. opts.models
+// overrides the list (tests). On any fetch failure, or when the
+// live list holds no free model, the preference list is used as-is.
+let blockrunModelCache = { at: 0, models: null };
+function resetBlockrunModelCache() { blockrunModelCache = { at: 0, models: null }; }
+async function blockrunModels(fetchImpl, opts = {}) {
+  if (opts.models && opts.models.length) return sortBlockrunModels(opts.models);
+  const now = Date.now();
+  if (blockrunModelCache.models && now - blockrunModelCache.at < BLOCKRUN_MODELS_TTL_MS) return blockrunModelCache.models;
+  try {
+    const impl = fetchImpl || fetch;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), opts.modelsTimeoutMs || 30000);
+    let res;
+    try { res = await impl(`${BLOCKRUN_BASE}/models`, { signal: ctrl.signal }); }
+    finally { clearTimeout(timer); }
+    if (res && res.ok) {
+      const j = await res.json();
+      const list = Array.isArray(j && j.data) ? j.data : [];
+      const free = list.filter(blockrunIsFree).map((m) => String((m && m.id) || '')).filter(Boolean);
+      if (free.length) {
+        const sorted = sortBlockrunModels(free);
+        blockrunModelCache = { at: now, models: sorted };
+        return sorted;
+      }
+    }
+  } catch { /* fall through to the preference list */ }
+  return [...BLOCKRUN_PREFERENCE];
+}
+
+function bodyHasFreeModelFailed(j) {
+  try { return JSON.stringify(j || '').includes('FREE_MODEL_FAILED'); } catch { return false; }
+}
+
+// One BlockRun chat/completions attempt with one model. NO
+// Authorization header — the lane is keyless. Returns { ok, text,
+// model, provider } (model is the ACTUAL model that answered — the
+// gateway may substitute another one) or { ok:false, error,
+// provider } with freeModelFailed / rateLimited flags the caller
+// acts on. Never throws.
+async function blockrunCallOnce(model, messages, opts) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const timeoutMs = opts.timeoutMs || 45000;
+  const maxTokens = Math.max(opts.maxTokens || 0, BLOCKRUN_MAX_TOKENS);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${BLOCKRUN_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model, messages, stream: false, max_tokens: maxTokens }),
+      signal: ctrl.signal,
+    });
+    let j = {};
+    try { j = await res.json(); } catch { j = {}; }
+    if (bodyHasFreeModelFailed(j)) {
+      return { ok: false, freeModelFailed: true, error: `BlockRun ظرفیت رایگان مدل ${model} فعلاً تمام شده است.`, provider: 'blockrun', status: res.status };
+    }
+    if (res.status === 429) {
+      return { ok: false, rateLimited: true, error: 'BlockRun محدودیت نرخ (429) — چند دقیقه صبر کن.', provider: 'blockrun', status: 429 };
+    }
+    if (!res.ok) {
+      return { ok: false, error: `BlockRun جواب نداد (HTTP ${res.status})`, provider: 'blockrun', status: res.status };
+    }
+    const text = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+    if (!String(text).trim()) return { ok: false, error: `BlockRun جواب خالی داد (${model}).`, provider: 'blockrun' };
+    return { ok: true, text: String(text).trim(), model: (j && j.model) || model, requestedModel: model, provider: 'blockrun' };
+  } catch (err) {
+    return { ok: false, error: err.name === 'AbortError' ? `BlockRun timeout شد (${Math.round(timeoutMs / 1000)}s)` : `BlockRun جواب نداد: ${String(err.message || err).slice(0, 120)}`, provider: 'blockrun' };
+  } finally { clearTimeout(timer); }
+}
+
+// BlockRun — the LAST fallback lane (after Pollinations). Keyless:
+// no key, no env var, no secret. Tries the live free-model list in
+// preference order. A FREE_MODEL_FAILED answer retries the SAME
+// model once, then moves to the next model. A 429 is a per-IP rate
+// limit — back off immediately: no retry, no next model. Other
+// failures move to the next model. In probe mode (opts.probe) only
+// the first model is tried once, so a flaky free capacity cannot
+// stretch the startup probe. Returns { ok, text, model, provider }
+// or { ok:false, error, provider } — never throws.
+async function blockrunText(messages, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const timeoutMs = opts.probe ? (opts.timeoutMs || 12000) : Math.max(opts.timeoutMs || 45000, SLOW_TIMEOUT_MS);
+  const models = await blockrunModels(fetchImpl, opts);
+  const tried = opts.probe ? models.slice(0, 1) : models.slice(0, opts.maxModels || models.length);
+  let lastErr = null;
+  for (const model of tried) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await blockrunCallOnce(model, messages, { fetchImpl, timeoutMs, maxTokens: opts.maxTokens });
+      if (r.ok) return { ...r, triedModels: tried };
+      lastErr = r;
+      if (r.rateLimited) return { ...r, triedModels: tried };
+      if (r.freeModelFailed && attempt === 0 && !opts.probe) continue;
+      break;
+    }
+  }
+  return { ok: false, error: lastErr ? lastErr.error : 'BlockRun جواب نداد.', provider: 'blockrun', triedModels: tried };
+}
+
 module.exports = {
   providers, keyStatus, callProvider, aiTextFallback,
+  blockrunText, blockrunModels, resetBlockrunModelCache,
   TOKENROUTER_BASE, TOKENROUTER_MODEL, GROQ_BASE, OPENROUTER_BASE, GROQ_DEFAULT_MODEL,
   FREEMODEL_BASE, FREEMODEL_DEFAULT_MODEL, LITEROUTER_BASE, LITEROUTER_DEFAULT_MODEL,
   GONKA_BASE, GONKA_DEFAULT_MODEL, INCEPTION_BASE, INCEPTION_DEFAULT_MODEL,
-  ONEAI_BASE, ONEAI_DEFAULT_MODEL,
+  ONEAI_BASE, ONEAI_DEFAULT_MODEL, BLOCKRUN_BASE, BLOCKRUN_PREFERENCE, BLOCKRUN_MAX_TOKENS,
 };

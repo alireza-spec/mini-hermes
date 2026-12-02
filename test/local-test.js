@@ -253,6 +253,33 @@ const stub = http.createServer(async (req, res) => {
     res.end('pollinations down (stub)');
     return;
   }
+  if (req.url === '/blockrun/models' && req.method === 'GET') {
+    // v6.4: BlockRun is keyless, so it would answer for REAL in the
+    // test env (its /models fetch alone takes ~20 s, and a live model
+    // answers the Gemini-429/500 checks instead of the honest error
+    // line). Stub it down like Pollinations: the free list is real
+    // in shape, but every chat call fails fast below.
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data: [
+      { id: 'nvidia/nemotron-3.5-bolt', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/nemotron-3-ultra-550b', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/muse-glimmer-30b', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/minimax-m3.1-flash', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/nemotron-3.5-lightning', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/nemotron-3-super-120b', pricing: { input: 0, output: 0 } },
+      { id: 'nvidia/paid-model', pricing: { input: 1, output: 1 } },
+    ] }));
+    return;
+  }
+  if (req.url === '/blockrun/chat/completions' && req.method === 'POST') {
+    // v6.4: BlockRun lane down in the test env — every model fails
+    // fast, so the Gemini-429/500 checks end at the honest error
+    // line (same contract as the Pollinations stub above).
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'blockrun down (stub)' } }));
+    return;
+  }
   if (req.url === '/gemini/chat/completions' && req.method === 'POST') {
     const body = await readJson(req);
     calls.completions += 1;
@@ -607,6 +634,12 @@ function lastConfirmCallback(choice, fromIndex = 0) {
       // of a real network answer. TokenRouter stays UNSET here on
       // purpose — the fallback must be unconfigured for those checks.
       POLL_TEXT_BASE: `http://127.0.0.1:${STUB_PORT}/poll`,
+      // v6.4: BlockRun is KEYLESS, so unlike TokenRouter it would
+      // answer for real in the test env — its /models fetch alone
+      // takes ~20 s and a live model would answer the Gemini-429/500
+      // checks instead of the honest error line. Point it at the
+      // stub too (free list in shape, chat always 500 — see above).
+      AIFALLBACK_BLOCKRUN_BASE: `http://127.0.0.1:${STUB_PORT}/blockrun`,
       // v3: live/knowledge tools point at the stub; browser + stream mocked.
       BROWSER_DRIVER: 'mock',
       STREAM_MOCK: '1',

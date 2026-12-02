@@ -327,6 +327,25 @@ const hasLabel = (kb, label) => allLabels(kb).includes(label);
       await readJson(req);
       return send({ error: { code: 401, message: 'API key not valid. Please pass a valid API key.', status: 'UNAUTHENTICATED' } }, 401);
     }
+    if (req.url === '/blockrun/models' && req.method === 'GET') {
+      // v6.4: BlockRun is keyless, so without this stub it would
+      // answer for REAL and the AI-error-card smoke check below
+      // would never see the retry card. Free list in shape, but
+      // every chat call fails fast (same contract as local-test).
+      return send({ object: 'list', data: [
+        { id: 'nvidia/nemotron-3.5-bolt', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/nemotron-3-ultra-550b', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/muse-glimmer-30b', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/minimax-m3.1-flash', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/nemotron-3.5-lightning', pricing: { input: 0, output: 0 } },
+        { id: 'nvidia/nemotron-3-super-120b', pricing: { input: 0, output: 0 } },
+      ] });
+    }
+    if (req.url === '/blockrun/chat/completions' && req.method === 'POST') {
+      await readJson(req);
+      return send({ error: { message: 'blockrun down (stub)' } }, 500);
+    }
     if (req.url === `/bot${TOKEN}/sendMessage` && req.method === 'POST') {
       const body = await readJson(req);
       const mid = ++nextMessageId;
@@ -374,6 +393,10 @@ const hasLabel = (kb, label) => allLabels(kb).includes(label);
       USAGE_FILE_PATH: TEST_USAGE_FILE,
       TELEGRAM_API_BASE: `http://127.0.0.1:${STUB_PORT}`,
       GEMINI_BASE_URL: `http://127.0.0.1:${STUB_PORT}/gemini`,
+      // v6.4: BlockRun is keyless — point it at the stub (free list
+      // in shape, chat always 500) so the AI-error-card smoke check
+      // sees the retry card instead of a real BlockRun answer.
+      AIFALLBACK_BLOCKRUN_BASE: `http://127.0.0.1:${STUB_PORT}/blockrun`,
       BROWSER_DRIVER: 'mock',
       STREAM_MOCK: '1',
       MINI_HERMES_TEST_MOCKS: '1',
@@ -492,8 +515,9 @@ const hasLabel = (kb, label) => allLabels(kb).includes(label);
     const aiSend = [...calls.sendMessage.slice(sendsBeforeAi)].reverse().find((c) => hasTaskBack(c.reply_markup));
     const aiMsgId = aiSend ? aiSend._mid : 0; // the AI status message
     // The catch path first tries the fallback lanes (45 s Pollinations
-    // attempt with no keys configured), so the error card lands ~50 s
-    // after the Gemini failure — wait well past that.
+    // attempt with no keys configured; BlockRun fails fast against
+    // the stub), so the error card lands ~50 s after the Gemini
+    // failure — wait well past that.
     const errOk = await waitFor(() => {
       const e = lastEdit(aiMsgId);
       return hasCb(e.reply_markup, 'retry:ai') && hasCb(e.reply_markup, 'nav:back');

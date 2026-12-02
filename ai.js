@@ -12,17 +12,19 @@
 // lane is tried before failing. Keys are NEVER logged.
 'use strict';
 
-const aifallback = require('./aifallback'); // v6.4: eight fallback lanes (TokenRouter/Groq/FreeModel/LiteRouter/Gonka/OpenRouter/Inception/OneAI, env keys only)
+const aifallback = require('./aifallback'); // v6.4: eight keyed fallback lanes (TokenRouter/Groq/FreeModel/LiteRouter/Gonka/OpenRouter/Inception/OneAI, env keys only) + keyless BlockRun LAST (after Pollinations)
 
 const LANES = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3-flash-preview', 'gemini-3.5-flash-lite'];
 const BASE_URL = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/$/, '');
-// Last-resort text lane (v6.3, beyond the original): Pollinations
+// Last-resort text lanes (v6.3, beyond the original): Pollinations
 // text API — free, NO key, proven reachable from this VM 2026-12-01
 // (GET https://text.pollinations.ai/pong -> HTTP 200). It is tried
 // ONLY after every Gemini lane AND every aifallback lane exhausts,
-// and only for plain text (no vision, no tools). CosmoX and LLM.kiwi
-// are NOT lanes here — both were probed dead 2026-12-01 (CosmoX probe:
-// no model answer; kiwi: 403 from the codespace network).
+// and only for plain text (no vision, no tools). BlockRun
+// (blockrun.ai, keyless, v6.4) is tried after Pollinations — it is
+// the LAST lane. CosmoX and LLM.kiwi are NOT lanes here — both were
+// probed dead 2026-12-01 (CosmoX probe: no model answer; kiwi: 403
+// from the codespace network).
 const POLL_TEXT_BASE = (process.env.POLL_TEXT_BASE || 'https://text.pollinations.ai').replace(/\/$/, '');
 
 async function pollinationsText(messages, opts = {}) {
@@ -111,14 +113,18 @@ async function aiText(messages, opts = {}) {
     return { ok: true, text: fb.text, model: fb.model, keyIndex: 0, lane: fb.provider, fallback: true };
   }
   const fbErr = fb.error || '';
-  // Last-resort lane: Pollinations text (no key) — only after every
-  // Gemini lane AND every fallback lane exhausted. A short, honest
-  // answer beats silence.
+  // Pollinations text (no key) — only after every Gemini lane AND
+  // every fallback lane exhausted. A short, honest answer beats
+  // silence. BlockRun (keyless) is tried after it — it is the LAST lane.
   const poll = await pollinationsText(messages, { fetchImpl, timeoutMs: Math.min(timeoutMs, 60000) });
   if (poll.ok) {
     return { ok: true, text: poll.text, model: 'pollinations-text', keyIndex: 0, lane: 'pollinations', fallback: true };
   }
-  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr} — همه‌ی مسیرها خاموش‌اند (Gemini جواب نداد؛ مسیرهای جایگزین هم نشد: ${fbErr}؛ Pollinations هم نشد: ${poll.error}).` };
+  const br = await aifallback.blockrunText(messages, { fetchImpl, timeoutMs });
+  if (br.ok) {
+    return { ok: true, text: br.text, model: br.model, keyIndex: 0, lane: 'blockrun', fallback: true };
+  }
+  return { ok: false, error: `هوش مصنوعی جواب نداد: ${lastErr} — همه‌ی مسیرها خاموش‌اند (Gemini جواب نداد؛ مسیرهای جایگزین هم نشد: ${fbErr}؛ Pollinations هم نشد: ${poll.error}؛ BlockRun هم نشد: ${br.error}).` };
 }
 
 // Vision lane (v6): one image + one question through the same Gemini

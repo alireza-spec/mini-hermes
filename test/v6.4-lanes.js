@@ -281,17 +281,20 @@ function setAllKeys() {
     cleanEnv();
   });
 
-  // --- keyStatus names all eight lanes --------------------------------
-  await check('keyStatus: all eight lanes reported with env vars', async () => {
+  // --- keyStatus names all nine lanes (eight keyed + keyless BlockRun) --
+  await check('keyStatus: all nine lanes reported with env vars', async () => {
     cleanEnv();
     const st = aifallback.keyStatus();
-    assert.strictEqual(st.lanes.length, 8);
+    assert.strictEqual(st.lanes.length, 9);
     const byProvider = {};
     for (const l of st.lanes) byProvider[l.provider] = l;
     assert.strictEqual(byProvider.FreeModel.configured, false);
     assert.ok(byProvider.Gonka.hint.includes('GONKA_API_KEY'));
     assert.ok(byProvider.Inception.hint.includes('INCEPTION_API_KEY'));
     assert.ok(byProvider.OneAI.hint.includes('ONEAI_API_KEY'));
+    // BlockRun is keyless: configured always, no env var to name.
+    assert.strictEqual(byProvider.BlockRun.configured, true);
+    assert.strictEqual(byProvider.BlockRun.envVar, null);
     process.env.GONKA_API_KEY = 'gonka-test-1';
     const st2 = aifallback.keyStatus();
     assert.strictEqual(st2.lanes.find((l) => l.provider === 'Gonka').configured, true);
@@ -302,7 +305,10 @@ function setAllKeys() {
   // --- guards: server.js probes lanes in parallel + quota text --------
   await check('guard: server.js probes fallback lanes in parallel, quota names TokenRouter', async () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-    assert.ok(src.includes('Promise.all(lanes.map'), 'probeFallbackLanes must probe lanes in parallel');
+    // Parallel: the keyed lanes are mapped into laneProbes and awaited
+    // with one Promise.all (BlockRun is pushed into the same array).
+    assert.ok(src.includes('Promise.all(laneProbes)'), 'probeFallbackLanes must probe lanes in parallel');
+    assert.ok(src.includes("provider: 'blockrun'"), 'probeFallbackLanes must also probe BlockRun');
     assert.ok(src.includes('TokenRouter هم امتحان شدن'), 'quota text must still name TokenRouter as tried');
     assert.ok(src.includes('بقیه‌ی مسیرهای جایگزین'), 'quota text must cover the wider chain');
   });
