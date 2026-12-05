@@ -41,7 +41,10 @@
 //   video, aac/mp3 audio); anything else is transcoded to
 //   h264+aac. If the ingest server rejects the stream,
 //   startRtmpPush reports the exact ffmpeg stderr tail instead of
-//   pretending it worked. The registry tracks real bytes pushed
+//   pretending it worked. Before ffmpeg spawns, the downloaded file
+//   is validated as playable media (v6.4): a watch/preview page
+//   downloaded as ".mkv" is refused with an honest message, never
+//   the raw stderr — and the bad download is deleted. The registry tracks real bytes pushed
 //   (parsed from ffmpeg progress lines) — a push is 'live' only
 //   after its first progress line proves bytes are flowing (v6.4
 //   flow gate), and a stall watchdog (watchRtmpPush) flips a push
@@ -345,11 +348,23 @@ function maskRtmpUrl(url) {
   }
 }
 
-// downloadDirectFile(url, outDir) -> Promise<{ ok: true, out, bytes } |
-//                                            { ok: false, error }>
+// downloadDirectFile(url, outDir) -> Promise<{ ok: true, out, bytes, contentType } |
+//                                            { ok: false, error, refused?, notDirect?, contentType? }>
 // Only direct http(s) links ending .mkv/.mp4/.webm. Downloads with
 // curl -L (browser User-Agent, follow redirects, --fail) and verifies
 // the file exists on disk with size > 0.
+// v6.4: a watch-page URL ends in ".mkv?..." and the server answers
+// 200 with an HTML page — curl --fail cannot see that. So the
+// response headers are dumped (-D) and the final Content-Type is
+// read: a text/* body that is also page-like (HTML start, or all
+// printable text, and no media magic) is refused as NOT a direct
+// file — the file is deleted and the result carries refused:true
+// (the caller must not retry it with yt-dlp) and notDirect:true
+// when it is positively a web page. A text/* header over real media
+// bytes is a mislabeled server: content wins and the download
+// proceeds. An HTML body is refused even when the server claimed a
+// media Content-Type. The ok result carries contentType for the
+// push log.
 async function downloadDirectFile(url, outDir) {
   const u = String(url || '');
   if (!/^https?:\/\//i.test(u)) {
@@ -366,6 +381,7 @@ async function downloadDirectFile(url, outDir) {
   } catch { /* keep default name */ }
   name = name.replace(/[^A-Za-z0-9._-]/g, '_');
   const out = path.join(dir, name);
+  const headersFile = path.join(dir, `.headers-${name}.txt`);
   try {
     fs.mkdirSync(dir, { recursive: true });
   } catch (e) {
@@ -375,24 +391,134 @@ async function downloadDirectFile(url, outDir) {
     // v6: -C - resumes a partial download instead of restarting it,
     // --retry 2 retries transient drops. The 298 MB episode file is
     // the normal case here; a cold restart on every drop never finishes.
-    execFile('curl', ['-L', '--fail', '-C', '-', '--retry', '2', '-A', BROWSER_UA, '--max-time', '1800', '-o', out, u],
+    // v6.4: -D dumps the response headers so the final Content-Type
+    // can be checked (a watch page answers 200 text/html).
+    execFile('curl', ['-L', '--fail', '-C', '-', '--retry', '2', '-A', BROWSER_UA, '--max-time', '1800', '-D', headersFile, '-o', out, u],
       { timeout: 1800 * 1000 }, (err) => {
         if (err) {
+          try { fs.unlinkSync(headersFile); } catch { /* best-effort */ }
           resolve({ ok: false, error: `دانلود نشد: ${err.message}` });
           return;
         }
+        // Final Content-Type (after redirects the last header wins).
+        let contentType = null;
+        try {
+          const headers = fs.readFileSync(headersFile, 'utf8');
+          const found = headers.match(/^content-type:\s*([^\r\n;]+)/gim);
+          if (found && found.length) contentType = found[found.length - 1].replace(/^content-type:\s*/i, '').trim().toLowerCase();
+        } catch { /* no headers -> unknown */ }
+        try { fs.unlinkSync(headersFile); } catch { /* best-effort */ }
         try {
           const st = fs.statSync(out);
           if (!st.isFile() || st.size === 0) {
             resolve({ ok: false, error: 'فایل دانلودشده خالی است.' });
             return;
           }
-          resolve({ ok: true, out, bytes: st.size });
+          const head = inspectDownloadHead(out);
+          const pageLike = head.ok && (head.htmlLike || head.textLike) && !head.mediaMagic;
+          if (contentType && contentType.startsWith('text/') && pageLike) {
+            try { fs.unlinkSync(out); } catch { /* best-effort */ }
+            const notDirect = contentType.startsWith('text/html') || head.htmlLike;
+            resolve({ ok: false, error: notDirect ? NOT_DIRECT_FILE_MESSAGE : UNREADABLE_FILE_MESSAGE, refused: true, notDirect, contentType });
+            return;
+          }
+          if (head.ok && head.htmlLike) {
+            // HTML body even though the server claimed a media type.
+            try { fs.unlinkSync(out); } catch { /* best-effort */ }
+            resolve({ ok: false, error: NOT_DIRECT_FILE_MESSAGE, refused: true, notDirect: true, contentType: contentType || 'text/html' });
+            return;
+          }
+          resolve({ ok: true, out, bytes: st.size, contentType });
         } catch (e) {
           resolve({ ok: false, error: `فایل دانلودشده خوانا نیست: ${e.message}` });
         }
       });
   });
+}
+
+// --- Downloaded-media validation (v6.4) -----------------------------
+// THE BUG (2026-12-05 phone test): a watch/preview page URL ends in
+// ".mkv?hash=..." so the download "succeeds" — with an HTML page,
+// not a file. The old code learned that only from ffmpeg ("EBML
+// header parsing failed") and showed the raw stderr to the user.
+// These helpers validate the downloaded bytes BEFORE ffmpeg spawns.
+// A truncated or partial mkv still has a valid EBML header, so
+// wrong content (a page) is not a bad download — it is the wrong
+// link, and the reply must say so. The fix never tries to resolve
+// a watch page to a direct link (no scraping, no guessing).
+
+// The two honest refusal texts. They name the cause and the remedy
+// and NEVER contain ffmpeg stderr — the user sees one of these, the
+// stderr tail goes only to the push log.
+const NOT_DIRECT_FILE_MESSAGE = 'این لینک مستقیم فایل نیست — چیزی که از آن دانلود شد یک صفحه‌ی وب است، نه فایل ویدیویی. لینک مستقیم خود فایل (mkv یا mp4 یا webm) را بفرست تا پخش زنده را شروع کنم.';
+const UNREADABLE_FILE_MESSAGE = 'فایلی که از این لینک دانلود شد، فایل ویدیویی سالمی نیست — پخش‌کننده نتوانست آن را بخواند. اگر این لینک صفحه‌ی تماشاست، لینک مستقیم خود فایل (mkv یا mp4 یا webm) را بفرست.';
+
+// inspectDownloadHead(file) -> { ok, htmlLike, textLike, mediaMagic, error }.
+// Reads the first 512 bytes. htmlLike: starts with '<' after BOM /
+// whitespace (an HTML page). textLike: every byte is printable text
+// (tab/LF/CR, 0x20-0x7E, or >= 0x80 for UTF-8) — a real mkv starts
+// with 0x1A (a control byte) and a real mp4 starts with NUL size
+// bytes, so neither is ever textLike. mediaMagic: EBML (mkv/webm)
+// at offset 0 or 'ftyp' (mp4) at offset 4.
+function inspectDownloadHead(file) {
+  let head = Buffer.alloc(0);
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(512);
+      const n = fs.readSync(fd, buf, 0, 512, 0);
+      head = buf.subarray(0, n);
+    } finally { fs.closeSync(fd); }
+  } catch (e) {
+    return { ok: false, htmlLike: false, textLike: false, mediaMagic: false, error: e.message };
+  }
+  const text = head.toString('utf8').replace(/^\uFEFF/, '').trimStart();
+  const htmlLike = text.startsWith('<');
+  let textLike = head.length > 0;
+  for (const b of head) {
+    if (b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e) || b >= 0x80) continue;
+    textLike = false;
+    break;
+  }
+  const mediaMagic = (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3)
+    || (head.length >= 8 && head.subarray(4, 8).toString('latin1') === 'ftyp');
+  return { ok: true, htmlLike, textLike, mediaMagic, error: null };
+}
+
+// validateDownloadedMedia(file, opts) -> Promise<{ valid: true, format, probe?, probeSkipped? } |
+//   { valid: false, reason, detail, notDirect, probe? }>
+// The gate between "downloaded" and "ffmpeg starts". reason: 'empty' |
+// 'unreadable' | 'not-media' (a page/text, not a file) | 'no-streams'.
+// notDirect is true only when the content is positively a web page
+// (HTML body) — that maps to NOT_DIRECT_FILE_MESSAGE; every other
+// failure maps to UNREADABLE_FILE_MESSAGE. opts.probe injects the
+// ffprobe function (tests stub it); default probeMediaFile. When
+// ffprobe itself is absent, magic bytes are the only evidence: known
+// media magic proceeds (the old copy-fallback behavior) and anything
+// else stays refused — a missing tool must never block a push, and
+// an unverifiable non-media file must never start one.
+async function validateDownloadedMedia(file, opts = {}) {
+  const probeFn = typeof opts.probe === 'function' ? opts.probe : probeMediaFile;
+  const head = inspectDownloadHead(file);
+  if (!head.ok) return { valid: false, reason: 'unreadable', detail: head.error || 'read failed', notDirect: false };
+  if (head.htmlLike) return { valid: false, reason: 'not-media', detail: 'html', notDirect: true };
+  let size = 0;
+  try { size = fs.statSync(file).size; } catch { /* stat failure is caught below by the probe */ }
+  if (size === 0) return { valid: false, reason: 'empty', detail: 'file is empty', notDirect: false };
+  const probe = await probeFn(file);
+  if (probe.ok) {
+    if (probe.hasVideo || probe.hasAudio) {
+      return { valid: true, format: `${probe.videoCodec || 'no-video'}/${probe.audioCodec || 'no-audio'}`, probe };
+    }
+    return { valid: false, reason: 'no-streams', detail: 'ffprobe found no video or audio stream', notDirect: false, probe };
+  }
+  if (probe.reason === 'ffprobe-missing') {
+    if (head.mediaMagic) return { valid: true, format: 'media-magic', probeSkipped: true, probe };
+    if (head.textLike) return { valid: false, reason: 'not-media', detail: 'text', notDirect: false, probe };
+    return { valid: true, format: 'unverified', probeSkipped: true, probe };
+  }
+  if (head.textLike) return { valid: false, reason: 'not-media', detail: 'text', notDirect: false, probe };
+  return { valid: false, reason: 'unreadable', detail: probe.error || 'ffprobe rejected the file', notDirect: false, probe };
 }
 
 // --- RTMP push preparation (v6) -----------------------------------------
@@ -408,12 +534,16 @@ async function downloadDirectFile(url, outDir) {
 
 // probeMediaFile(file) -> Promise<{ ok, videoCodec, audioCodec,
 //   hasVideo, hasAudio, streams: [{index, codec_type, codec_name}] } |
-//   { ok: false, error }>
+//   { ok: false, error, reason }>
+// reason on failure: 'ffprobe-missing' when the ffprobe binary itself
+// is absent (the caller then falls back to magic bytes — a missing
+// tool must never refuse a push), 'invalid' when ffprobe ran and
+// rejected the file.
 function probeMediaFile(file) {
   return new Promise((resolve) => {
     execFile('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', file],
       { timeout: 30000 }, (err, stdout) => {
-        if (err) return resolve({ ok: false, error: `ffprobe نشد: ${(err.message || '').slice(0, 200)}` });
+        if (err) return resolve({ ok: false, reason: err && err.code === 'ENOENT' ? 'ffprobe-missing' : 'invalid', error: `ffprobe نشد: ${(err.message || '').slice(0, 200)}` });
         try {
           const j = JSON.parse(stdout || '{}');
           const streams = (j.streams || []).map((s) => ({ index: s.index, codec_type: s.codec_type, codec_name: s.codec_name }));
@@ -428,7 +558,7 @@ function probeMediaFile(file) {
             streams,
           });
         } catch (e) {
-          resolve({ ok: false, error: `خروجی ffprobe خوانا نبود: ${e.message}` });
+          resolve({ ok: false, reason: 'invalid', error: `خروجی ffprobe خوانا نبود: ${e.message}` });
         }
       });
   });
@@ -627,8 +757,12 @@ function watchRtmpPush(id, opts = {}) {
 }
 
 // startRtmpPush(file, rtmpUrl, opts) -> Promise<{ ok: true, id, state, maskedRtmp, argsNote } |
-//                                              { ok: false, error, maskedRtmp }>
-// Probes the file (ffprobe), builds explicit ffmpeg args (video+audio
+//                                              { ok: false, error, maskedRtmp } |
+//                                              { ok: false, id, error, refused: true, notDirect, maskedRtmp }>
+// Validates the file first (validateDownloadedMedia): a download
+// that is not playable media is refused honestly and deleted —
+// never pushed, never shown as raw ffmpeg stderr. Then probes the
+// file (ffprobe), builds explicit ffmpeg args (video+audio
 // only, copy when FLV-compatible, transcode otherwise — see
 // buildRtmpArgs), then spawns ffmpeg with NO shell and NO time limit:
 // a full -re push runs for the whole file (a 68-min episode pushes
@@ -679,21 +813,44 @@ async function startRtmpPush(file, rtmpUrl, opts = {}) {
     return { ok: true, id, state: 'live', maskedRtmp: masked };
   }
 
-  // Probe first: unknown / unprobed files fall back to copy (the old
-  // behavior), never to a refusal — a failed probe must not block a
-  // push that would have worked.
-  let probe = null;
+  // v6.4 VALIDATION (2026-12-05 phone test): the downloaded file
+  // must actually be playable media BEFORE ffmpeg spawns. A watch
+  // page URL ends in ".mkv?..." so the download "succeeds" with an
+  // HTML page; the old code learned that only from ffmpeg's EBML
+  // error and showed the raw stderr to the user. A refused file is
+  // deleted, the failure is logged (validation event: bytes,
+  // content-type if known, ffprobe result, honest error), and the
+  // result carries the honest message with refused:true — never
+  // ffmpeg stderr. opts.probeMediaFile injects the probe (tests).
+  const validation = await validateDownloadedMedia(file, { probe: opts.probeMediaFile || probeMediaFile });
+  if (!validation.valid) {
+    const error = validation.notDirect ? NOT_DIRECT_FILE_MESSAGE : UNREADABLE_FILE_MESSAGE;
+    entry.state = 'error';
+    entry.error = error;
+    let fileBytes = 0;
+    try { fileBytes = fs.statSync(file).size; } catch { /* already gone */ }
+    rtmpLog(id, {
+      event: 'validation', valid: false, reason: validation.reason, detail: validation.detail || null,
+      fileBytes, contentType: opts.contentType || null,
+      probe: validation.probe ? { videoCodec: validation.probe.videoCodec, audioCodec: validation.probe.audioCodec, hasVideo: validation.probe.hasVideo, hasAudio: validation.probe.hasAudio, ok: validation.probe.ok, reason: validation.probe.reason || null } : null,
+      probeSkipped: !!validation.probeSkipped, error,
+    });
+    try { fs.unlinkSync(file); } catch { /* already gone */ }
+    return { ok: false, id, error, refused: true, notDirect: !!validation.notDirect, maskedRtmp: masked };
+  }
+
+  // The validation above already probed the file (unless ffprobe was
+  // missing) — reuse its probe for the args build instead of probing
+  // twice. probeSkipped (ffprobe absent) falls back to copy, as
+  // before: a missing tool must not block a push that would work.
+  let probe = validation.probe && validation.probe.ok ? validation.probe : null;
   let argsNote = 'کپی (بدون تبدیل)';
-  try {
-    const p = await probeMediaFile(file);
-    if (p.ok) {
-      probe = p;
-      const videoCopy = p.hasVideo && FLV_VIDEO_OK.has(String(p.videoCodec || '').toLowerCase());
-      const audioCopy = !p.hasAudio || FLV_AUDIO_OK.has(String(p.audioCodec || '').toLowerCase());
-      if (videoCopy && audioCopy) argsNote = `کپی مستقیم (${p.videoCodec || '?'}/${p.audioCodec || 'بی‌صدا'})`;
-      else argsNote = `تبدیل به h264+aac (${p.videoCodec || '?'}/${p.audioCodec || 'بی‌صدا'})`;
-    }
-  } catch { /* keep probe null -> copy fallback */ }
+  if (probe) {
+    const videoCopy = probe.hasVideo && FLV_VIDEO_OK.has(String(probe.videoCodec || '').toLowerCase());
+    const audioCopy = !probe.hasAudio || FLV_AUDIO_OK.has(String(probe.audioCodec || '').toLowerCase());
+    if (videoCopy && audioCopy) argsNote = `کپی مستقیم (${probe.videoCodec || '?'}/${probe.audioCodec || 'بی‌صدا'})`;
+    else argsNote = `تبدیل به h264+aac (${probe.videoCodec || '?'}/${probe.audioCodec || 'بی‌صدا'})`;
+  }
 
   const ffmpegArgs = [...buildRtmpArgs(file, probe), String(rtmpUrl)];
   const child = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -996,4 +1153,4 @@ function startStreamDaemon(opts = {}) {
   };
 }
 
-module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS, probeMediaFile, buildRtmpArgs, rememberStreamPart, pendingStreamPart, rtmpStatusLine, STREAM_PART_TTL_MS, watchRtmpPush, rtmpStallState, rtmpLog, rtmpLogPath, rtmpEffectiveKbps, RTMP_STALL_QUIET_MS, RTMP_WATCHDOG_MS, RTMP_PROGRESS_LOG_MS };
+module.exports = { StreamController, sidecarAvailable, isMock, parseStreamRequest, streamRequestReply, downloadDirectFile, startRtmpPush, stopRtmpPush, rtmpStatus, maskRtmpUrl, streamDaemonPreconditions, startStreamDaemon, STREAM_DAEMON_MAX_RESTARTS, probeMediaFile, buildRtmpArgs, rememberStreamPart, pendingStreamPart, rtmpStatusLine, STREAM_PART_TTL_MS, watchRtmpPush, rtmpStallState, rtmpLog, rtmpLogPath, rtmpEffectiveKbps, RTMP_STALL_QUIET_MS, RTMP_WATCHDOG_MS, RTMP_PROGRESS_LOG_MS, validateDownloadedMedia, inspectDownloadHead, NOT_DIRECT_FILE_MESSAGE, UNREADABLE_FILE_MESSAGE };
