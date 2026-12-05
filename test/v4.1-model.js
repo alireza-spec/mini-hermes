@@ -85,12 +85,19 @@ check('MODEL_CANDIDATES does NOT include gemini-2.0-flash', !/MODEL_CANDIDATES =
 check('probe blacklists 404 models (PROBE_DEAD)', /PROBE_DEAD\.add\(model\)/.test(src));
 check('probe retries 429/503 once (attempt loop)', /attempt < 2/.test(src) && /r\.status === 429 \|\| r\.status === 503/.test(src));
 
-// 10. v6.1: latency bound — 8 s first byte, 15 s total call budget,
-// max 3 attempts (replaces the old 45 s first-byte timeout; the 28 s
-// "connecting" hang is the defect this kills).
-check('geminiStreamBody bounds the call: 8 s first byte, 15 s total, max 3 attempts',
-  /FIRST_BYTE_MS = 8000/.test(src) && /CALL_BUDGET_MS = 15000/.test(src)
+// 10. v6.1 latency bound, tightened v6.4 failover-speed — 5 s first
+// byte, 10 s total call budget, max 3 attempts (a plain "سلام" must
+// not burn 15 s inside Gemini before the fallback lanes start —
+// phone test 2026-12-05: "retry backoff (2/3)" at 15 s).
+check('geminiStreamBody bounds the call: 5 s first byte, 10 s total, max 3 attempts',
+  /FIRST_BYTE_MS = 5000/.test(src) && /CALL_BUDGET_MS = 10000/.test(src)
   && /MAX_CALL_ATTEMPTS = 3/.test(src) && /firstByteTimer/.test(src));
+
+// 10b. v6.4 failover-speed: a fast overload error gets exactly ONE
+// same-model retry on the primary (second key) — and a hang never
+// retries the same model (the catch path breaks to the next model).
+check('primary 429/503/5xx retries the same model at most once (second key only)',
+  /mi === 0 && i \+ 1 < keyCount && \(res\.status === 429 \|\| res\.status >= 500\)/.test(src));
 
 // 11. v5: scheduled re-probe every 6 h + re-probe after AI failure.
 check('scheduled re-probe every 6 h', /6 \* 60 \* 60 \* 1000/.test(src));

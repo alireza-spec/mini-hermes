@@ -5164,8 +5164,18 @@ async function handleCallbackQuery(cb) {
 // the probed primary (both keys on 429/401 only) + ONE fallback
 // model, then fail fast. The caller re-probes in the background, so
 // the next call uses a live primary instead of hanging again.
-const FIRST_BYTE_MS = 8000;
-const CALL_BUDGET_MS = 15000;
+// v6.4 failover-speed (user phone test 2026-12-05 22:07: a plain
+// "سلام" took tens of seconds — "retry backoff (2/3)" at 15 s): the
+// old 8 s first byte + 15 s budget let TWO hanging Gemini lanes eat
+// the whole budget before the fallback lanes even started. Now 5 s
+// first byte (a live Gemini streams its first byte in 1–3 s; the
+// startup probe's full tiny answer took 5.3 s) and a 10 s total
+// budget = primary + ONE fallback model, then fail fast to the
+// non-Gemini lanes. One attempt per model, except a single
+// same-model retry for a FAST 429/503/5xx on the primary (second
+// key); a hang never retries the same model.
+const FIRST_BYTE_MS = 5000;
+const CALL_BUDGET_MS = 10000;
 const MAX_CALL_ATTEMPTS = 3;
 
 async function geminiStreamBody(messages, signal, model, opts = {}) {
@@ -5244,12 +5254,16 @@ async function geminiStreamBody(messages, signal, model, opts = {}) {
         PROBE_DEAD.add(m);
         break; // next model
       }
-      // 401/403: worth the second key (keys differ). Anything else
-      // (429/503/500): the second key on the same model rarely helps
-      // and the budget is short — move to the next model, except on
-      // the primary where one key retry is still allowed.
+      // 401/403: worth the second key (keys differ). A FAST overload
+      // error (429/503/5xx that came back as a response) gets exactly
+      // ONE same-model retry on the primary (second key) — overload
+      // clears in a second or two, so one quick retry can save the
+      // call and a transient 503 followed by success still answers
+      // from the primary. Any further failure moves to the next
+      // model: the same model is never retried twice, and the
+      // fallback lanes start instead of a third Gemini retry.
       if ((res.status === 401 || res.status === 403) && i + 1 < keyCount) continue;
-      if (mi === 0 && i + 1 < keyCount && (res.status === 429 || res.status === 503)) continue;
+      if (mi === 0 && i + 1 < keyCount && (res.status === 429 || res.status >= 500)) continue;
       break; // next model
     }
   }
@@ -5946,7 +5960,12 @@ async function aiStreamAnswer(chatId, userId, messages, model, opts = {}) {
     // as the answer (same anti-fake flag, proposal detection, give-up
     // guard, formatting and buttons as a normal reply) and returned
     // so the caller records the turn in history like a normal answer.
-    const fb = await tryFallbackLanes(messages, { timeoutMs: 45000 });
+    // v6.4 failover-speed: the chat path caps a hanging lane at 30 s
+    // (the lanes' own minTimeoutMs floors — a healthy lane answers
+    // in <12 s in the codespace probe, 14–25 s from the VM, so 30 s
+    // never cuts off a healthy lane; the old 45 s let one hanging
+    // lane eat nearly a minute before the next lane was tried).
+    const fb = await tryFallbackLanes(messages, { timeoutMs: 30000 });
     if (fb.ok) {
       console.log('[mini-hermes] AI answered via fallback lane:', fb.lane);
       const fbUserText = lastUserTextOf(messages);
@@ -6747,6 +6766,14 @@ async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
   }
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-hermes-rtmp-'));
   let dl = await streamMod.downloadDirectFile(mediaUrl, outDir);
+  if (!dl.ok && dl.refused) {
+    // v6.4: the content was positively not media (a watch/preview
+    // page, not the file) — yt-dlp cannot fix that, and the honest
+    // message is the answer, not a "download failed" frame with two
+    // errors. dl.error is the exact message, shown alone.
+    await editStatus(escapeHtml(dl.error || ''));
+    return;
+  }
   if (!dl.ok) {
     // Direct curl failed — try yt-dlp (it handles more URL shapes).
     const dl2 = await media.downloadMedia(mediaUrl, outDir, {});
@@ -6768,12 +6795,19 @@ async function startRtmpFlow(chatId, mediaUrl, rtmpUrl) {
   // same status message — the user is told, instead of the message
   // saying "in progress" forever while nothing plays.
   const push = await streamMod.startRtmpPush(dl.out, rtmpUrl, {
+    contentType: dl.contentType || null,
     onStall: (st) => editStatus(`► پخش زنده قطع شد — ${escapeHtml(st.error || 'داده‌ای به تلگرام نمی‌رسد.')}\nفایل: <code>${escapeHtml(title)}</code>`, streamKeyboard()),
     onEnd: (st) => editStatus(st.state === 'ended'
       ? `► پخش زنده تمام شد — فایل به پایان رسید.\nفایل: <code>${escapeHtml(title)}</code>`
       : `► پخش زنده قطع شد — ${escapeHtml(st.error || 'پخش ناگهان تمام شد.')}\nفایل: <code>${escapeHtml(title)}</code>`, streamKeyboard()),
   });
   if (!push.ok) {
+    if (push.refused) {
+      // v6.4: validation refusal — the honest message alone, never
+      // raw ffmpeg stderr and never the generic "شروع نشد" prefix.
+      await editStatus(escapeHtml(push.error || ''));
+      return;
+    }
     await editStatus(`پخش زنده شروع نشد: ${escapeHtml(push.error || '')}\n<code>${escapeHtml(masked)}</code>`);
     return;
   }
