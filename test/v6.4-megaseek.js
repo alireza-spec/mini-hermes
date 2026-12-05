@@ -1,13 +1,16 @@
 // test/v6.4-megaseek.js — MegaSeek FIRST fallback lane after Gemini
 // (user order 2026-12-05; chain from the main chat: Gemini →
-// MegaSeek → Groq → OpenRouter → Gonka) + OpenRouter lane activation
-// check. Stub-fetch tests for the lane wired into aifallback.js,
-// ai.js aiText() and the server.js chat path (tryFallbackLanes +
-// probeFallbackLanes, both driven by providers()).
+// MegaSeek → Groq → OpenRouter → Gonka). Stub-fetch tests for the
+// lane wired into aifallback.js, ai.js aiText() and the server.js
+// chat path (tryFallbackLanes + probeFallbackLanes, both driven by
+// providers()).
 // No network: every fetch is an injected stub. No real key is used —
 // the stub keys ('ms-test', 'tr-test', ...) are fake test values,
 // never real secrets. Live proof comes from the codespace startup
 // probe at the next start, where the secrets are injected.
+// NOTE (user order 2026-12-05 22:57): MegaSeek alone — the OpenRouter
+// lane is NOT part of this pass; it stays exactly as it was (skips
+// cleanly without a key/model) and is not tested here.
 // Chain order under test: Gemini -> MegaSeek -> TokenRouter -> Groq ->
 // FreeModel -> LiteRouter -> Gonka -> OpenRouter -> Inception -> OneAI
 // -> Pollinations -> BlockRun.
@@ -203,43 +206,6 @@ function setAllKeys() {
     assert.strictEqual(r.text, 'megaseek answered');
     assert.strictEqual(r.lane, 'megaseek');
     assert.strictEqual(r.fallback, true);
-    cleanEnv();
-  });
-
-  // --- OpenRouter: configured only with key AND model ----------------
-  await check('openrouter: configured with key + model, skipped otherwise', async () => {
-    cleanEnv();
-    // Key + model -> lane present with the named model.
-    process.env.OPENROUTER_API_KEY = 'sk-or-test';
-    process.env.OPENROUTER_MODEL = 'or-model-test';
-    let names = aifallback.providers().map((l) => l.name);
-    assert.ok(names.includes('openrouter'), 'key + model must include the lane');
-    const or = aifallback.providers().find((l) => l.name === 'openrouter');
-    assert.strictEqual(or.model, 'or-model-test');
-    assert.strictEqual(or.base, 'https://openrouter.ai/api/v1');
-    // Key without model -> skipped honestly (no invented model id).
-    delete process.env.OPENROUTER_MODEL;
-    names = aifallback.providers().map((l) => l.name);
-    assert.ok(!names.includes('openrouter'), 'key without model must NOT include the lane');
-    const st = aifallback.keyStatus();
-    const orSt = st.lanes.find((l) => l.provider === 'OpenRouter');
-    assert.strictEqual(orSt.configured, false);
-    assert.ok(orSt.hint.includes('OPENROUTER_MODEL'));
-    // No key at all -> skipped.
-    delete process.env.OPENROUTER_API_KEY;
-    names = aifallback.providers().map((l) => l.name);
-    assert.ok(!names.includes('openrouter'), 'no key must NOT include the lane');
-    cleanEnv();
-  });
-
-  // --- OpenRouter key without model: missing names OPENROUTER_MODEL --
-  await check('openrouter: key without model reports OPENROUTER_MODEL missing', async () => {
-    cleanEnv();
-    process.env.OPENROUTER_API_KEY = 'sk-or-test';
-    const r = await aifallback.aiTextFallback([{ role: 'user', content: 'hi' }]);
-    assert.strictEqual(r.ok, false);
-    assert.strictEqual(r.missingKeys, true);
-    assert.ok(r.missing.includes('OPENROUTER_MODEL'), `missing must name OPENROUTER_MODEL: ${r.missing}`);
     cleanEnv();
   });
 
