@@ -308,7 +308,7 @@ function modelProbeLine() {
   return base + (live ? ` — جایگزین زنده: <code>${live}</code>` : ' — جایگزین: هیچ‌کدام');
 }
 
-// v6.4: probe the non-Gemini fallback lanes (TokenRouter first) with a
+// v6.4: probe the non-Gemini fallback lanes (MegaSeek first) with a
 // tiny 'pong' call each — best-effort, never throws. Runs at startup
 // after probeModels and on the 6 h re-probe. Only configured lanes are
 // probed; with no fallback key set it records that plainly.
@@ -316,7 +316,7 @@ async function probeFallbackLanes() {
   const lanes = aifallback.providers();
   FALLBACK_PROBE.ran = true;
   FALLBACK_PROBE.at = new Date().toISOString();
-  // v6.4 lanes: eight keyed lanes, most of them slow (14–25 s/call)
+  // v6.4 lanes: nine keyed lanes, most of them slow (14–25 s/call)
   // — probe them in PARALLEL, or the startup probe serializes to
   // ~3 minutes. OneAI allows only one concurrent request, but the
   // probe makes exactly one OneAI call, so there is no clash.
@@ -5271,9 +5271,10 @@ async function geminiStreamBody(messages, signal, model, opts = {}) {
 }
 
 // v6.4: non-Gemini fallback for the chat path — tried ONLY after every
-// Gemini lane in geminiStreamBody has failed. Order: TokenRouter (the
-// user's picked fallback) → Groq → OpenRouter (aifallback) → Pollinations
-// (no key) → BlockRun (no key, LAST). Returns { ok, text, lane, tried } or
+// Gemini lane in geminiStreamBody has failed. Order: MegaSeek →
+// TokenRouter → Groq → FreeModel → LiteRouter → Gonka → OpenRouter →
+// Inception → OneAI (aifallback) → Pollinations (no key) → BlockRun
+// (no key, LAST). Returns { ok, text, lane, tried } or
 // { ok:false, tried, lanesConfigured } naming each lane and its failure
 // — never an invented answer.
 async function tryFallbackLanes(messages, opts = {}) {

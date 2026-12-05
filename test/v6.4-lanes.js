@@ -5,8 +5,9 @@
 // No network: every fetch is an injected stub. No real key is used —
 // the stub keys ('gsk-test', 'fm-test', ...) are fake test values,
 // never real secrets.
-// Chain order under test: Gemini -> TokenRouter -> Groq -> FreeModel ->
-// LiteRouter -> Gonka -> OpenRouter -> Inception -> OneAI -> Pollinations.
+// Chain order under test: Gemini -> MegaSeek -> TokenRouter -> Groq ->
+// FreeModel -> LiteRouter -> Gonka -> OpenRouter -> Inception -> OneAI
+// -> Pollinations.
 // Run: node test/v6.4-lanes.js
 'use strict';
 
@@ -36,6 +37,7 @@ function textBody(text, status = 200) {
 }
 
 const ENV_VARS = [
+  'MEGASEEK_API_KEY', 'MEGASEEK_MODEL',
   'TOKENROUTER_API_KEY', 'TOKENROUTER_MODEL',
   'GROQ_API_KEY', 'GROQ_MODEL',
   'FREEMODEL_API_KEY', 'FREEMODEL_API_KEY_2', 'FREEMODEL_MODEL',
@@ -58,6 +60,7 @@ function restoreEnv() {
   }
 }
 function setAllKeys() {
+  process.env.MEGASEEK_API_KEY = 'ms-test';
   process.env.TOKENROUTER_API_KEY = 'tr-test';
   process.env.GROQ_API_KEY = 'gsk-test';
   process.env.FREEMODEL_API_KEY = 'fm-test';
@@ -71,12 +74,12 @@ function setAllKeys() {
 }
 
 (async () => {
-  // --- chain order: all eight lanes in the user's order --------------
-  await check('providers: full chain order TokenRouter->Groq->FreeModel->LiteRouter->Gonka->OpenRouter->Inception->OneAI', async () => {
+  // --- chain order: all nine lanes in the user's order --------------
+  await check('providers: full chain order MegaSeek->TokenRouter->Groq->FreeModel->LiteRouter->Gonka->OpenRouter->Inception->OneAI', async () => {
     cleanEnv();
     setAllKeys();
     const names = aifallback.providers().map((l) => l.name);
-    assert.deepStrictEqual(names, ['tokenrouter', 'groq', 'freemodel', 'literouter', 'gonka', 'openrouter', 'inception', 'oneai']);
+    assert.deepStrictEqual(names, ['megaseek', 'tokenrouter', 'groq', 'freemodel', 'literouter', 'gonka', 'openrouter', 'inception', 'oneai']);
     cleanEnv();
   });
 
@@ -108,12 +111,13 @@ function setAllKeys() {
       else if (url.includes('inceptionlabs.ai')) { seen.inception = body.model; assert.strictEqual(body.model, 'mercury-3'); }
       else if (url.includes('oneaiapikey.com')) { seen.oneai = body.model; assert.strictEqual(body.model, 'deepseek-deepseek-v4.1-flash:free'); }
       else if (url.includes('tokenrouter')) { seen.tokenrouter = true; return jsonBody({ error: { message: 'down' } }, 500); }
+      else if (url.includes('megaseek.dev')) { seen.megaseek = true; return jsonBody({ error: { message: 'down' } }, 500); }
       else if (url.includes('groq')) { seen.groq = true; return jsonBody({ error: { message: 'down' } }, 500); }
       else if (url.includes('openrouter')) { seen.openrouter = true; return jsonBody({ error: { message: 'down' } }, 500); }
       else throw new Error(`unexpected fetch: ${url}`);
       return jsonBody({ choices: [{ message: { content: `answer from ${body.model}` } }] });
     });
-    // TokenRouter + Groq + OpenRouter fail; FreeModel answers first.
+    // MegaSeek + TokenRouter + Groq + OpenRouter fail; FreeModel answers first.
     const r = await aifallback.aiTextFallback([{ role: 'user', content: 'hi' }], { fetchImpl });
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.provider, 'freemodel');
@@ -146,7 +150,7 @@ function setAllKeys() {
     const r = await aifallback.aiTextFallback([{ role: 'user', content: 'hi' }]);
     assert.strictEqual(r.ok, false);
     assert.strictEqual(r.missingKeys, true);
-    for (const v of ['TOKENROUTER_API_KEY', 'GROQ_API_KEY', 'FREEMODEL_API_KEY', 'LITEROUTER_API_KEY', 'GONKA_API_KEY', 'OPENROUTER_API_KEY', 'INCEPTION_API_KEY', 'ONEAI_API_KEY']) {
+    for (const v of ['MEGASEEK_API_KEY', 'TOKENROUTER_API_KEY', 'GROQ_API_KEY', 'FREEMODEL_API_KEY', 'LITEROUTER_API_KEY', 'GONKA_API_KEY', 'OPENROUTER_API_KEY', 'INCEPTION_API_KEY', 'ONEAI_API_KEY']) {
       assert.ok(r.missing.includes(v), `missing must name ${v}: ${r.missing}`);
     }
     cleanEnv();
@@ -275,19 +279,23 @@ function setAllKeys() {
     const fetchImpl = stubFetch(() => jsonBody({ error: { message: 'down' } }, 500));
     const r = await aifallback.aiTextFallback([{ role: 'user', content: 'hi' }], { fetchImpl });
     assert.strictEqual(r.ok, false);
-    for (const name of ['tokenrouter', 'groq', 'freemodel', 'literouter', 'gonka', 'openrouter', 'inception', 'oneai']) {
+    for (const name of ['megaseek', 'tokenrouter', 'groq', 'freemodel', 'literouter', 'gonka', 'openrouter', 'inception', 'oneai']) {
       assert.ok(r.error.includes(name), `error must name ${name}: ${r.error}`);
     }
     cleanEnv();
   });
 
-  // --- keyStatus names all nine lanes (eight keyed + keyless BlockRun) --
-  await check('keyStatus: all nine lanes reported with env vars', async () => {
+  // --- keyStatus names all ten lanes (nine keyed + keyless BlockRun) --
+  await check('keyStatus: all ten lanes reported with env vars', async () => {
     cleanEnv();
     const st = aifallback.keyStatus();
-    assert.strictEqual(st.lanes.length, 9);
+    assert.strictEqual(st.lanes.length, 10);
     const byProvider = {};
     for (const l of st.lanes) byProvider[l.provider] = l;
+    assert.strictEqual(byProvider.MegaSeek.configured, false);
+    assert.strictEqual(byProvider.MegaSeek.envVar, 'MEGASEEK_API_KEY');
+    assert.strictEqual(byProvider.MegaSeek.model, 'deepseek-v4.1-flash');
+    assert.ok(byProvider.MegaSeek.hint.includes('MEGASEEK_API_KEY'));
     assert.strictEqual(byProvider.FreeModel.configured, false);
     assert.ok(byProvider.Gonka.hint.includes('GONKA_API_KEY'));
     assert.ok(byProvider.Inception.hint.includes('INCEPTION_API_KEY'));
@@ -295,8 +303,11 @@ function setAllKeys() {
     // BlockRun is keyless: configured always, no env var to name.
     assert.strictEqual(byProvider.BlockRun.configured, true);
     assert.strictEqual(byProvider.BlockRun.envVar, null);
+    process.env.MEGASEEK_API_KEY = 'ms-test';
     process.env.GONKA_API_KEY = 'gonka-test-1';
     const st2 = aifallback.keyStatus();
+    assert.strictEqual(st2.lanes.find((l) => l.provider === 'MegaSeek').configured, true);
+    assert.strictEqual(st2.lanes.find((l) => l.provider === 'MegaSeek').model, 'deepseek-v4.1-flash');
     assert.strictEqual(st2.lanes.find((l) => l.provider === 'Gonka').configured, true);
     assert.strictEqual(st2.lanes.find((l) => l.provider === 'Gonka').model, 'deepseek-ai/DeepSeek-V4-Flash-0731');
     cleanEnv();

@@ -5,8 +5,8 @@
 // (tryFallbackLanes + probeFallbackLanes).
 // No network: every fetch is an injected stub. No key is used —
 // BlockRun sends NO Authorization header at all.
-// Chain order under test: Gemini -> TokenRouter -> Groq -> FreeModel ->
-// LiteRouter -> Gonka -> OpenRouter -> Inception -> OneAI ->
+// Chain order under test: Gemini -> MegaSeek -> TokenRouter -> Groq ->
+// FreeModel -> LiteRouter -> Gonka -> OpenRouter -> Inception -> OneAI ->
 // Pollinations -> BlockRun.
 // Run: node test/v6.4-blockrun.js
 'use strict';

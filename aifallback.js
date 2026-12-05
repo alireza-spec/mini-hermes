@@ -11,13 +11,24 @@
 // ai.js already uses, so any caller can try Gemini first and these
 // after.
 //
-// CHAIN ORDER (user order 2026-12-02; providers() returns this order):
-//   Gemini lanes → TokenRouter → Groq → FreeModel → LiteRouter →
-//   Gonka → OpenRouter → Inception mercury → OneAI → Pollinations
-//   → BlockRun (LAST — keyless, after Pollinations).
+// CHAIN ORDER (user order 2026-12-02, MegaSeek first 2026-12-05;
+// providers() returns this order):
+//   Gemini lanes → MegaSeek → TokenRouter → Groq → FreeModel →
+//   LiteRouter → Gonka → OpenRouter → Inception mercury → OneAI
+//   → Pollinations → BlockRun (LAST — keyless, after Pollinations).
 //   providers() lists only the KEYED lanes; Pollinations and BlockRun
 //   are keyless and are tried by the callers (ai.js aiText() and
 //   server.js tryFallbackLanes) after aiTextFallback, in that order.
+//   - MegaSeek: POST https://api.megaseek.dev/v1/chat/completions,
+//     Bearer MEGASEEK_API_KEY, model deepseek-v4.1-flash
+//     (MEGASEEK_MODEL overrides). FIRST fallback after Gemini (user
+//     order 2026-12-05; chain from the main chat: Gemini → MegaSeek
+//     → Groq → OpenRouter → Gonka). DeepSeek V4.1 Flash endpoint,
+//     operator fully anonymous — fallback ONLY, never a main lane.
+//     Live-probed healthy 2026-12-03/04 on the other bots (Persian
+//     chat, coding, JSON, tools all correct). Key in Codespaces
+//     secrets as MEGASEEK_API_KEY (stored 2026-12-05, from Soma's
+//     Saved Messages).
 //   - TokenRouter: POST https://api.tokenrouter.com/v1/chat/completions,
 //     Bearer TOKENROUTER_API_KEY, model deepseek/deepseek-v4.1-flash-1017-free
 //     (free DeepSeek lane; key in Codespaces secrets as TOKENROUTER_API_KEY,
@@ -112,6 +123,7 @@ const LITEROUTER_BASE = (process.env.AIFALLBACK_LITEROUTER_BASE || 'https://api.
 const GONKA_BASE = (process.env.AIFALLBACK_GONKA_BASE || 'https://api.gonkarouter.io/v1').replace(/\/$/, '');
 const INCEPTION_BASE = (process.env.AIFALLBACK_INCEPTION_BASE || 'https://api.inceptionlabs.ai/v1').replace(/\/$/, '');
 const ONEAI_BASE = (process.env.AIFALLBACK_ONEAI_BASE || 'https://api.oneaiapikey.com/v1').replace(/\/$/, '');
+const MEGASEEK_BASE = (process.env.AIFALLBACK_MEGASEEK_BASE || 'https://api.megaseek.dev/v1').replace(/\/$/, '');
 const BLOCKRUN_BASE = (process.env.AIFALLBACK_BLOCKRUN_BASE || 'https://blockrun.ai/api/v1').replace(/\/$/, '');
 // BlockRun preference order (user order 2026-12-02, live probe):
 // Bolt answered correct Persian live; Nano Omni + Ultra are
@@ -147,6 +159,9 @@ const INCEPTION_DEFAULT_MODEL = process.env.INCEPTION_MODEL || 'mercury-3';
 // OneAI default is a suggestion, not a promise: the gateway
 // auto-routes a busy/capped free model to a backup (see header).
 const ONEAI_DEFAULT_MODEL = process.env.ONEAI_MODEL || 'deepseek-deepseek-v4.1-flash:free';
+// MegaSeek default (2026-12-05): deepseek-v4.1-flash — the model the
+// user named in the main-chat chain spec; MEGASEEK_MODEL overrides.
+const MEGASEEK_DEFAULT_MODEL = process.env.MEGASEEK_MODEL || 'deepseek-v4.1-flash';
 
 // Slow lanes (14–25 s/call from this VM): the startup probe's 12 s
 // would report them dead even when healthy. A lane's minTimeoutMs is
@@ -161,7 +176,14 @@ function envKeys(...names) {
 
 function providers() {
   const list = [];
-  // TokenRouter first — the user's picked fallback lane (2026-12-02).
+  // MegaSeek first after Gemini — the user's picked first fallback
+  // (2026-12-05; chain from the main chat). Slow lane like the
+  // others (14–25 s/call from this VM), so it carries the 30 s floor.
+  const msKeys = envKeys('MEGASEEK_API_KEY');
+  if (msKeys.length) {
+    list.push({ name: 'megaseek', base: MEGASEEK_BASE, key: msKeys[0], keys: msKeys, model: MEGASEEK_DEFAULT_MODEL, minTimeoutMs: SLOW_TIMEOUT_MS });
+  }
+  // TokenRouter — the user's picked fallback lane (2026-12-02).
   const trKeys = envKeys('TOKENROUTER_API_KEY');
   if (trKeys.length) {
     list.push({ name: 'tokenrouter', base: TOKENROUTER_BASE, key: trKeys[0], keys: trKeys, model: TOKENROUTER_MODEL });
@@ -200,6 +222,7 @@ function providers() {
 
 function keyStatus() {
   const has = (n) => !!String(process.env[n] || '').trim();
+  const ms = has('MEGASEEK_API_KEY');
   const tr = has('TOKENROUTER_API_KEY');
   const groq = has('GROQ_API_KEY');
   const fm = has('FREEMODEL_API_KEY') || has('FREEMODEL_API_KEY_2');
@@ -212,6 +235,13 @@ function keyStatus() {
   return {
     ok: true, kind: 'key-status',
     lanes: [
+      {
+        provider: 'MegaSeek', envVar: 'MEGASEEK_API_KEY', configured: ms,
+        model: MEGASEEK_DEFAULT_MODEL, modelEnvVar: 'MEGASEEK_MODEL',
+        hint: ms
+          ? 'کلید MegaSeek تنظیم شده است.'
+          : 'کلید MegaSeek تنظیم نشده — کلید را در Codespaces secrets با نام MEGASEEK_API_KEY بگذار.',
+      },
       {
         provider: 'TokenRouter', envVar: 'TOKENROUTER_API_KEY', configured: tr,
         model: TOKENROUTER_MODEL, modelEnvVar: 'TOKENROUTER_MODEL',
@@ -343,16 +373,17 @@ async function callProvider(p, messages, opts = {}) {
   return lastErr;
 }
 
-// Try every configured fallback lane in order (TokenRouter first —
-// the user's picked fallback — then Groq, FreeModel, LiteRouter,
-// Gonka, OpenRouter, Inception, OneAI, and Pollinations is tried by
-// the caller, never here). No lane configured -> { ok:false,
-// missingKeys:true } naming exactly which env vars are missing. A
-// lane that fails is named in `tried`.
+// Try every configured fallback lane in order (MegaSeek first —
+// the user's picked first fallback — then TokenRouter, Groq,
+// FreeModel, LiteRouter, Gonka, OpenRouter, Inception, OneAI, and
+// Pollinations is tried by the caller, never here). No lane
+// configured -> { ok:false, missingKeys:true } naming exactly which
+// env vars are missing. A lane that fails is named in `tried`.
 async function aiTextFallback(messages, opts = {}) {
   const lanes = providers();
   if (!lanes.length) {
     const missing = [];
+    if (!String(process.env.MEGASEEK_API_KEY || '').trim()) missing.push('MEGASEEK_API_KEY');
     if (!String(process.env.TOKENROUTER_API_KEY || '').trim()) missing.push('TOKENROUTER_API_KEY');
     if (!String(process.env.GROQ_API_KEY || '').trim()) missing.push('GROQ_API_KEY');
     if (!String(process.env.FREEMODEL_API_KEY || '').trim()) missing.push('FREEMODEL_API_KEY');
@@ -364,7 +395,7 @@ async function aiTextFallback(messages, opts = {}) {
     if (!String(process.env.ONEAI_API_KEY || '').trim()) missing.push('ONEAI_API_KEY');
     return {
       ok: false, missingKeys: true,
-      error: `هیچ مسیر جایگزین هوش مصنوعی‌ای تنظیم نشده — ${missing.join('، ')} خالی است. کلید را در Codespaces secrets بگذار (TokenRouter از سیو مسیج سوما؛ Groq رایگان از console.groq.com/keys؛ FreeModel/LiteRouter/Gonka/Inception/OneAI از سیو مسیج سوما؛ OpenRouter از openrouter.ai/keys).`,
+      error: `هیچ مسیر جایگزین هوش مصنوعی‌ای تنظیم نشده — ${missing.join('، ')} خالی است. کلید را در Codespaces secrets بگذار (MegaSeek/TokenRouter از سیو مسیج سوما؛ Groq رایگان از console.groq.com/keys؛ FreeModel/LiteRouter/Gonka/Inception/OneAI از سیو مسیج سوما؛ OpenRouter از openrouter.ai/keys).`,
       missing,
     };
   }
@@ -517,5 +548,5 @@ module.exports = {
   TOKENROUTER_BASE, TOKENROUTER_MODEL, GROQ_BASE, OPENROUTER_BASE, GROQ_DEFAULT_MODEL,
   FREEMODEL_BASE, FREEMODEL_DEFAULT_MODEL, LITEROUTER_BASE, LITEROUTER_DEFAULT_MODEL,
   GONKA_BASE, GONKA_DEFAULT_MODEL, INCEPTION_BASE, INCEPTION_DEFAULT_MODEL,
-  ONEAI_BASE, ONEAI_DEFAULT_MODEL, BLOCKRUN_BASE, BLOCKRUN_PREFERENCE, BLOCKRUN_MAX_TOKENS,
+  ONEAI_BASE, ONEAI_DEFAULT_MODEL, MEGASEEK_BASE, MEGASEEK_DEFAULT_MODEL, BLOCKRUN_BASE, BLOCKRUN_PREFERENCE, BLOCKRUN_MAX_TOKENS,
 };

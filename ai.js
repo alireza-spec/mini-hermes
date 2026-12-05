@@ -104,9 +104,10 @@ async function aiText(messages, opts = {}) {
       }
     }
   }
-  // v6.4: non-Gemini fallback lanes (TokenRouter first — the user's
-  // picked fallback — then Groq/OpenRouter) — only after every Gemini
-  // lane exhausts. A real TokenRouter answer beats the weak
+  // v6.4: non-Gemini fallback lanes (MegaSeek first — the user's
+  // picked first fallback — then TokenRouter, Groq, FreeModel,
+  // LiteRouter, Gonka, OpenRouter, Inception, OneAI) — only after
+  // every Gemini lane exhausts. A real MegaSeek answer beats the weak
   // Pollinations last resort.
   const fb = await aifallback.aiTextFallback(messages, { fetchImpl, timeoutMs });
   if (fb.ok) {
