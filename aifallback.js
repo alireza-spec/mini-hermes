@@ -379,7 +379,15 @@ async function callProvider(p, messages, opts = {}) {
 // Pollinations is tried by the caller, never here). No lane
 // configured -> { ok:false, missingKeys:true } naming exactly which
 // env vars are missing. A lane that fails is named in `tried`.
+// v6.4 speed fix (Hermes slow-fix playbook): opts.budgetMs caps the
+// WHOLE serial walk — without it, nine hanging lanes x 30 s each
+// stretch one user message past 4 minutes before an honest error.
+// When the budget is spent, no NEW lane is started (the lane already
+// in flight may overrun by one timeout); the caller still gets the
+// full tried list. Default: no budget (callers that need one pass it).
 async function aiTextFallback(messages, opts = {}) {
+  const startedAt = Date.now();
+  const budgetMs = typeof opts.budgetMs === 'number' && opts.budgetMs > 0 ? opts.budgetMs : Infinity;
   const lanes = providers();
   if (!lanes.length) {
     const missing = [];
@@ -401,6 +409,12 @@ async function aiTextFallback(messages, opts = {}) {
   }
   const tried = [];
   for (const p of lanes) {
+    // v6.4 speed fix: never START a new lane once the walk budget is
+    // spent — a hanging lane already ate its share.
+    if (Date.now() - startedAt >= budgetMs) {
+      tried.push('بودجه‌ی زمانی مسیرهای جایگزین تمام شد — بقیه‌ی مسیرها امتحان نشدند');
+      break;
+    }
     const r = await callProvider(p, messages, opts);
     if (r.ok) return { ...r, tried };
     tried.push(r.error);

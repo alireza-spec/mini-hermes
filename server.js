@@ -1284,6 +1284,12 @@ const awaitingEdit = new Map(); // userId -> pending action id (approval-card Ed
 const pendingGif = new Map(); // userId -> { text } when /gif waits for media
 
 const MAX_TURNS = 30; // keep last 30 turns (60 messages) per speaker
+// v6.4 speed fix (Hermes slow-fix playbook): the model is only SENT
+// the last 6 turns (12 messages). Sending all 30 stored turns on
+// every message inflates input tokens and first-byte latency for
+// zero gain in a short chat bot — the older turns already roll up
+// into the persistent summary. Storage stays at 30 turns.
+const CHAT_HISTORY_TURNS = 6;
 const MAX_SPEAKERS = 500;
 const contexts = new Map(); // `${chatId}:${userId}` -> [{ role, content }]
 
@@ -5280,9 +5286,20 @@ async function geminiStreamBody(messages, signal, model, opts = {}) {
 async function tryFallbackLanes(messages, opts = {}) {
   const tried = [];
   const timeoutMs = opts.timeoutMs || 45000;
+  // v6.4 speed fix (Hermes slow-fix playbook): the fallback walk is
+  // SERIAL — nine keyed lanes x up to 30 s + Pollinations + BlockRun's
+  // seven models x 2 attempts could stretch ONE user message past
+  // 12 minutes before an honest error. Cap the whole walk at 120 s
+  // for the chat path (opts.budgetMs overrides; inline passes 20 s).
+  // A lane already in flight may overrun by one timeout, so the true
+  // worst case is ~2.5 min, not 12. Per-lane cap stays 30 s (pinned).
+  const startedAt = Date.now();
+  const budgetMs = typeof opts.budgetMs === 'number' && opts.budgetMs > 0 ? opts.budgetMs : 120000;
+  const remainingMs = () => budgetMs - (Date.now() - startedAt);
+  const budgetSpentNote = 'بودجه‌ی زمانی مسیرهای جایگزین تمام شد — بقیه‌ی مسیرها امتحان نشدند';
   const lanesConfigured = aifallback.providers().length > 0;
   try {
-    const fb = await aifallback.aiTextFallback(messages, { timeoutMs });
+    const fb = await aifallback.aiTextFallback(messages, { timeoutMs, budgetMs });
     if (fb.ok) return { ok: true, text: fb.text, lane: fb.provider, tried, lanesConfigured };
     if (fb.tried && fb.tried.length) fb.tried.forEach((e) => tried.push(e));
     else if (fb.missingKeys) tried.push('مسیر جایگزین تنظیم نشده (کلید نیست)');
@@ -5290,18 +5307,28 @@ async function tryFallbackLanes(messages, opts = {}) {
   } catch (err) {
     tried.push(`مسیر جایگزین خطا داد: ${String(err.message || err).slice(0, 120)}`);
   }
+  if (remainingMs() <= 0) {
+    tried.push(budgetSpentNote);
+    return { ok: false, tried, lanesConfigured };
+  }
   try {
-    const poll = await aiMod.pollinationsText(messages, { timeoutMs: Math.min(timeoutMs, 60000) });
+    const poll = await aiMod.pollinationsText(messages, { timeoutMs: Math.min(timeoutMs, 60000, remainingMs()) });
     if (poll.ok) return { ok: true, text: poll.text, lane: 'pollinations', tried, lanesConfigured };
     tried.push(`Pollinations: ${poll.error}`);
   } catch (err) {
     tried.push(`Pollinations: ${String(err.message || err).slice(0, 120)}`);
   }
+  if (remainingMs() <= 0) {
+    tried.push(budgetSpentNote);
+    return { ok: false, tried, lanesConfigured };
+  }
   // v6.4 BlockRun: keyless LAST lane, after Pollinations — no key, no
   // secret; free capacity is flaky, so a failure here just ends the
   // chain and the caller reports the whole tried list (BlockRun named).
+  // At most 3 models in the chat path — the full free list (7 models
+  // x 2 attempts x 30 s) is the slowest tail of the walk.
   try {
-    const br = await aifallback.blockrunText(messages, { timeoutMs });
+    const br = await aifallback.blockrunText(messages, { timeoutMs: Math.min(timeoutMs, remainingMs()), maxModels: 3 });
     if (br.ok) return { ok: true, text: br.text, lane: 'blockrun', tried, lanesConfigured };
     tried.push(`BlockRun: ${br.error}`);
   } catch (err) {
@@ -6649,12 +6676,12 @@ async function handleInlineQuery(q) {
     console.log('[mini-hermes] inline AI failed:', err.message);
     // v6.4: Gemini down in inline mode too — one short fallback try
     // (TokenRouter first). Best-effort; the empty-result path below
-    // stands if it fails.
+    // stands if it fails. Budget 20 s: inline answers must be fast.
     try {
       const fb = await tryFallbackLanes([
         { role: 'system', content: system },
         { role: 'user', content: question },
-      ], { timeoutMs: 12000 });
+      ], { timeoutMs: 12000, budgetMs: 20000 });
       if (fb.ok) answer = fb.text;
     } catch { /* empty-result path below stands */ }
   } finally { clearTimeout(timer); }
@@ -7600,7 +7627,9 @@ async function handleTrigger(hit) {
 
   // Chat: grounded in real capabilities + memory, structured, short.
   lastUserText.set(userId, cleanText);
-  const history = historyFor(chatId, userId);
+  // v6.4 speed fix: send only the last CHAT_HISTORY_TURNS turns to
+  // the model — historyFor() stores 30, the model sees 6.
+  const history = historyFor(chatId, userId).slice(-CHAT_HISTORY_TURNS * 2);
   // v4: the AI is only told about skills that REALLY run (wired ones);
   // a missing skill must never be offered as if it worked.
   const wiredNames = new Set(skillsMod.listSkills().skills.filter((s) => s.status === 'wired').map((s) => s.name));
